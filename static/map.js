@@ -32,6 +32,59 @@ L.tileLayer('/tiles/{z}/{x}/{y}.png', {
   attribution: 'Lantmäteriet, CC0',
 }).addTo(map);
 
+// Strava button (top-right): connects the app to Strava if not connected yet,
+// otherwise prompts for an activity URL/ID and draws its route on the map
+// alongside the GPX track, in Strava's brand orange so the two are easy to
+// tell apart.
+let stravaLayer = null;
+
+const StravaControl = L.Control.extend({
+  options: { position: 'topright' },
+
+  onAdd() {
+    const button = L.DomUtil.create('button', 'strava-button');
+    button.textContent = 'Strava';
+    button.style.background = '#FC4C02';
+    button.style.color = '#fff';
+    button.style.border = 'none';
+    button.style.borderRadius = '4px';
+    button.style.padding = '6px 10px';
+    button.style.fontFamily = 'sans-serif';
+    button.style.fontSize = '13px';
+    button.style.cursor = 'pointer';
+    button.style.boxShadow = '0 1px 4px rgba(0,0,0,0.4)';
+
+    L.DomEvent.disableClickPropagation(button);
+    L.DomEvent.on(button, 'click', onStravaButtonClick);
+
+    return button;
+  },
+});
+
+map.addControl(new StravaControl());
+
+async function onStravaButtonClick() {
+  const status = await fetch('/strava/status').then((r) => r.json());
+  if (!status.connected) {
+    window.location.href = '/strava/connect';
+    return;
+  }
+
+  const input = window.prompt('Paste a Strava activity URL or ID:');
+  if (!input) return;
+
+  const resp = await fetch(`/strava/activity?input=${encodeURIComponent(input)}`);
+  const body = await resp.json();
+  if (!resp.ok) {
+    alert(body.error || 'Failed to load that Strava activity.');
+    return;
+  }
+
+  if (stravaLayer) map.removeLayer(stravaLayer);
+  stravaLayer = L.geoJSON(body, { style: { color: '#FC4C02', weight: 3 } }).addTo(map);
+  map.fitBounds(stravaLayer.getBounds());
+}
+
 // Smooth, velocity-sensitive wheel zoom.
 //
 // Leaflet's built-in scroll-wheel handler snaps straight to the next whole zoom

@@ -47,6 +47,51 @@ sbx ports <sandbox-name> --publish 8080:5000/tcp
 Then open http://localhost:8080/ on the host. Substitute `<sandbox-name>` with `$SANDBOX_VM_ID`
 (run `echo $SANDBOX_VM_ID` inside the sandbox to find it).
 
+## Strava integration
+
+A "Strava" button in the map's top-right corner lets you connect the app to your Strava account and
+then draw one of your activities on the map (in Strava orange, alongside the GPX route in red).
+
+You'll need a Strava API application (create one at https://www.strava.com/settings/api) with its
+**Authorization Callback Domain** set to `localhost`, plus these env vars:
+
+```bash
+STRAVA_CLIENT_ID=...
+STRAVA_CLIENT_SECRET=...
+python webapp.py
+```
+
+`STRAVA_CLIENT_ID` isn't sensitive (it's part of the public OAuth authorize URL sent to the browser).
+`STRAVA_CLIENT_SECRET` is sensitive and is only ever used server-side to exchange/refresh tokens.
+
+If you already have an access token and refresh token for your app (e.g. from testing against the
+API directly), you can also set `STRAVA_ACCESS_TOKEN` / `STRAVA_REFRESH_TOKEN` to seed the token
+store on first run — otherwise, just click the Strava button and go through the normal OAuth consent
+flow. Either way, tokens are persisted to `.strava_tokens.json` (gitignored) and refreshed
+automatically as they expire.
+
+### Setting up Strava secrets in a Claude Code sandbox
+
+Same `sbx secret set-custom` pattern as the Lantmäteriet credentials above, since
+`STRAVA_CLIENT_SECRET`/`STRAVA_ACCESS_TOKEN`/`STRAVA_REFRESH_TOKEN` are all sensitive and both the
+OAuth token endpoint and the activity API live on `www.strava.com`:
+
+```bash
+sbx secret set-custom claude-lantmatariet-gpx --host www.strava.com --env STRAVA_CLIENT_SECRET --value "$(op read 'op://...')"
+sbx secret set-custom claude-lantmatariet-gpx --host www.strava.com --env STRAVA_ACCESS_TOKEN --value "$(op read 'op://...')"
+sbx secret set-custom claude-lantmatariet-gpx --host www.strava.com --env STRAVA_REFRESH_TOKEN --value "$(op read 'op://...')"
+sbx policy allow network www.strava.com
+```
+
+`STRAVA_CLIENT_ID` isn't sensitive, so it can just be exported directly:
+
+```bash
+echo 'export STRAVA_CLIENT_ID="..."' >> /etc/sandbox-persistent.sh
+```
+
+If the sandbox already existed before the secrets above were created, apply the same manual
+`/etc/sandbox-persistent.sh` placeholder fix described in "If the sandbox already existed" below.
+
 ## Tests
 
 Tests use `pytest` with `pytest-playwright` to drive a real browser against the running server.
