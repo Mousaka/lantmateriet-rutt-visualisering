@@ -140,6 +140,41 @@ def test_tiles_stay_visible_while_zooming_instead_of_flashing_grey(page):
     )
 
 
+def test_gpx_line_is_reprojected_every_frame_instead_of_css_stretched(page):
+    with page.expect_response(re.compile(r"/route\.geojson$")):
+        page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(1000)
+
+    page.evaluate("map.setZoom(map.getZoom(), {animate: false})")
+    page.wait_for_timeout(500)
+    page.mouse.move(640, 400)
+
+    # The GPX overlay is an SVG path. If it's left to Leaflet's default
+    # zoom-preview behavior, the whole <svg> gets a CSS scale() transform
+    # while zooming (only reset once the gesture settles), which visually
+    # stretches the stroke into a fat, blurry line. Our smooth-zoom handler
+    # re-projects the path's actual geometry every frame instead, which
+    # should keep the overlay's transform pinned at scale 1 throughout.
+    scales = []
+    for _ in range(15):
+        page.mouse.wheel(0, -120)
+        transform = page.evaluate(
+            "document.querySelector('.leaflet-overlay-pane svg')?.style.transform"
+        )
+        if transform:
+            match = re.search(r"scale\(([\d.]+)\)", transform)
+            if match:
+                scales.append(float(match.group(1)))
+        page.wait_for_timeout(30)
+
+    assert scales, "expected to find the GPX overlay's <svg> transform during the zoom burst"
+    non_identity = [s for s in scales if abs(s - 1) > 0.01]
+    assert not non_identity, (
+        f"expected the GPX overlay's svg transform to stay at scale 1 (redrawn every frame at "
+        f"the true zoom) instead of being CSS-stretched, but saw scales: {scales}"
+    )
+
+
 def test_reported_failing_tile_directly(page):
     response = page.request.get(f"{BASE_URL}{FAILING_TILE_PATH}")
     assert response.status == 502, (

@@ -10,6 +10,12 @@ const BASE_SENSITIVITY = 0.005;
 // would give a slow scroll.
 const ACCEL_GAIN = 1.6;
 
+// Set once the GPX overlay has loaded (see the fetch() below), so the smooth
+// zoom handler can re-project it every frame instead of leaving it to
+// Leaflet's CSS-transform preview.
+let gpxLayer = null;
+let gpxRenderer = null;
+
 const map = L.map('map', {
   minZoom: MIN_ZOOM,
   maxZoom: MAX_ZOOM,
@@ -88,6 +94,7 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
     const zoom = settled ? this._goalZoom : current + diff * 0.45;
 
     this._setZoomAroundNoReset(this._pivot, zoom);
+    this._redrawGpxLayer();
 
     if (this._active || !settled) {
       this._raf = requestAnimationFrame(() => this._step());
@@ -120,6 +127,28 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
     map._move(newCenter, zoom, { pinch: true, round: false });
   },
 
+  // The GPX polyline's SVG renderer would otherwise only be re-projected on
+  // a real view reset, same as tiles -- until then it's shown via Leaflet's
+  // CSS-transform preview (scaling the whole <svg>), which stretches the
+  // stroke into a fat, blurry line while zooming. Unlike tiles, redrawing a
+  // vector path is pure CPU (re-project a few hundred points, no network),
+  // so it's cheap enough to do every frame and keep it crisp throughout.
+  _redrawGpxLayer() {
+    if (!gpxLayer || !gpxRenderer) return;
+
+    // Resync the renderer's own zoom/center reference to *now*, so its
+    // container transform collapses back to scale 1 -- otherwise it'd keep
+    // applying a leftover CSS scale on top of paths we've just re-projected
+    // at the true current zoom, doubling the distortion instead of removing it.
+    gpxRenderer._update();
+    gpxRenderer._updateTransform(gpxRenderer._center, gpxRenderer._zoom);
+
+    gpxLayer.eachLayer((l) => {
+      if (l._project) l._project();
+      if (l._update) l._update();
+    });
+  },
+
   _onWheelEnd() {
     this._active = false;
     this._speed = 0;
@@ -133,6 +162,9 @@ map.smoothWheelZoom.enable();
 fetch('/route.geojson')
   .then((r) => r.json())
   .then((geojson) => {
-    const layer = L.geoJSON(geojson, { style: { color: 'red', weight: 3 } }).addTo(map);
-    map.fitBounds(layer.getBounds());
+    gpxLayer = L.geoJSON(geojson, { style: { color: 'red', weight: 3 } }).addTo(map);
+    gpxLayer.eachLayer((l) => {
+      gpxRenderer = l._renderer;
+    });
+    map.fitBounds(gpxLayer.getBounds());
   });
