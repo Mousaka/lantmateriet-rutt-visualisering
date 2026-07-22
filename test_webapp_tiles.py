@@ -102,6 +102,44 @@ def test_fast_wheel_zoom_accelerates_relative_to_slow_wheel_zoom(page):
     )
 
 
+def test_tiles_stay_visible_while_zooming_instead_of_flashing_grey(page):
+    with page.expect_response(re.compile(r"/route\.geojson$")):
+        page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(1000)
+
+    page.evaluate("map.setZoom(10, {animate: false})")
+    page.wait_for_timeout(500)
+    page.mouse.move(640, 400)
+
+    # Drive a sustained zoom-in burst and sample, each frame, what fraction of
+    # currently-attached tile <img> elements are marked loaded (visible) vs.
+    # not. Already-displayed tiles must never be pulled out from under the
+    # user mid-zoom -- only genuinely new tiles (freshly requested because a
+    # new integer zoom level was just crossed) should ever be unloaded, and
+    # only briefly while the network request is in flight.
+    worst_ratio = 1.0
+    for _ in range(30):
+        page.mouse.wheel(0, -120)
+        info = page.evaluate(
+            """
+            () => {
+              const tiles = Array.from(document.querySelectorAll('.leaflet-tile'));
+              const loaded = tiles.filter(t => t.classList.contains('leaflet-tile-loaded')).length;
+              return {total: tiles.length, loaded: loaded};
+            }
+            """
+        )
+        if info["total"]:
+            worst_ratio = min(worst_ratio, info["loaded"] / info["total"])
+        page.wait_for_timeout(30)
+
+    assert worst_ratio > 0.5, (
+        f"expected most tiles to stay visible throughout a zoom burst, but the loaded ratio "
+        f"dropped to {worst_ratio:.2f} at some point -- tiles are being dropped/reloaded on "
+        f"every frame instead of only when a new zoom level is actually crossed"
+    )
+
+
 def test_reported_failing_tile_directly(page):
     response = page.request.get(f"{BASE_URL}{FAILING_TILE_PATH}")
     assert response.status == 502, (

@@ -85,14 +85,39 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
     const current = map.getZoom();
     const diff = this._goalZoom - current;
     const settled = Math.abs(diff) < 0.001;
+    const zoom = settled ? this._goalZoom : current + diff * 0.45;
 
-    map.setZoomAround(this._pivot, settled ? this._goalZoom : current + diff * 0.45, { animate: false });
+    this._setZoomAroundNoReset(this._pivot, zoom);
 
     if (this._active || !settled) {
       this._raf = requestAnimationFrame(() => this._step());
     } else {
       this._raf = null;
+      // The gesture is at rest: do one real, full view reset so Leaflet's
+      // internal tile-layer state (pruning stale zoom levels, finalizing
+      // positions) is fully consistent, instead of staying in the
+      // lightweight per-frame preview state used while actively zooming.
+      map._resetView(map.getCenter(), zoom);
     }
+  },
+
+  // Anchors `zoom` around a fixed container point without going through
+  // Map#setView -- setView (even with animate:false) always routes through
+  // Map#_resetView, which unconditionally re-centers the map pane and fires
+  // 'viewreset', causing every tile layer to drop and re-fetch all of its
+  // tiles. Doing that on every animation frame of a zoom gesture is what
+  // made tiles flash grey while zooming. Map#_move (the same private method
+  // Leaflet's own pinch-zoom handler uses per touchmove) only fires 'zoom'/
+  // 'move', which GridLayer treats as a cheap CSS-transform rescale of its
+  // already-loaded tiles -- it only fetches/prunes tiles once the *rounded*
+  // zoom actually crosses an integer level.
+  _setZoomAroundNoReset(containerPoint, zoom) {
+    const map = this._map;
+    const scale = map.getZoomScale(zoom);
+    const viewHalf = map.getSize().divideBy(2);
+    const centerOffset = containerPoint.subtract(viewHalf).multiplyBy(1 - 1 / scale);
+    const newCenter = map.containerPointToLatLng(viewHalf.add(centerOffset));
+    map._move(newCenter, zoom, { pinch: true, round: false });
   },
 
   _onWheelEnd() {
