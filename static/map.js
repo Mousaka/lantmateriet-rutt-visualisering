@@ -96,7 +96,13 @@ L.tileLayer('/tiles/{z}/{x}/{y}.png', {
 // Strava's brand orange so the two are easy to tell apart. A "paste a URL
 // instead" link inside the panel keeps the original manual flow available
 // for activities outside the last 10 (e.g. someone else's, or older).
-let stravaLayer = null;
+//
+// Multiple activities can be shown at once (e.g. the days of a multi-day
+// trip) -- selectedActivities maps each shown activity's id (as a string,
+// since it's used as a Map key sourced from both JSON numbers and the paste
+// flow's free-text input) to its drawn layer, so a second click on an
+// already-selected item can find and remove just that one.
+let selectedActivities = new Map();
 let activitiesCache = null; // fetched once per page load; null = not yet fetched, or last fetch failed
 let panelExpanded = false;
 
@@ -104,24 +110,54 @@ let stravaPanelEl = null;
 let stravaStatusEl = null;
 let stravaListEl = null;
 
-function drawStravaRoute(geojson) {
-  if (stravaLayer) {
-    zoomSyncedLayers.delete(stravaLayer);
-    map.removeLayer(stravaLayer);
-  }
-  stravaLayer = L.geoJSON(geojson, { style: { color: '#FC4C02', weight: 3 } }).addTo(map);
-  trackZoomSyncedLayer(stravaLayer);
-  map.fitBounds(stravaLayer.getBounds());
+// Refits the view to the union of every currently-shown route, so adding
+// another day's activity zooms out (and re-centers) to keep the whole
+// multi-day adventure in frame instead of just the most recently added leg.
+function fitToSelectedRoutes() {
+  const bounds = L.latLngBounds([]);
+  selectedActivities.forEach((layer) => bounds.extend(layer.getBounds()));
+  if (bounds.isValid()) map.fitBounds(bounds);
 }
 
-async function loadStravaActivity(input) {
+function addStravaRoute(activityId, geojson) {
+  const layer = L.geoJSON(geojson, { style: { color: '#FC4C02', weight: 3 } }).addTo(map);
+  trackZoomSyncedLayer(layer);
+  selectedActivities.set(String(activityId), layer);
+  fitToSelectedRoutes();
+}
+
+function removeStravaRoute(activityId) {
+  const key = String(activityId);
+  const layer = selectedActivities.get(key);
+  if (!layer) return;
+
+  zoomSyncedLayers.delete(layer);
+  map.removeLayer(layer);
+  selectedActivities.delete(key);
+  fitToSelectedRoutes();
+}
+
+// Re-renders the activity list from the already-fetched cache so its
+// checkmarks reflect the current selection -- a no-op if the list hasn't
+// loaded yet (e.g. selection changed via the paste-URL flow before the list
+// fetch resolved).
+function refreshActivityListSelection() {
+  if (activitiesCache !== null) renderActivityList(activitiesCache);
+}
+
+async function fetchAndAddRoute(input) {
   const resp = await fetch(`/strava/activity?input=${encodeURIComponent(input)}`);
   const body = await resp.json();
   if (!resp.ok) {
     alert(body.error || 'Failed to load that Strava activity.');
     return;
   }
-  drawStravaRoute(body);
+
+  const activityId = body.properties.id;
+  if (selectedActivities.has(String(activityId))) return; // already shown
+
+  addStravaRoute(activityId, body);
+  refreshActivityListSelection();
 }
 
 const StravaControl = L.Control.extend({
@@ -237,37 +273,47 @@ function renderActivityList(activities) {
 
   stravaStatusEl.textContent = '';
   activities.forEach((activity) => {
+    const isSelected = selectedActivities.has(String(activity.id));
+    const restingBackground = isSelected ? '#fdf1ec' : '';
+
     const item = L.DomUtil.create('li', 'strava-activity-item', stravaListEl);
     item.style.cursor = 'pointer';
     item.style.padding = '6px 2px';
     item.style.borderBottom = '1px solid #eee';
+    item.style.background = restingBackground;
 
     const name = L.DomUtil.create('div', '', item);
-    name.textContent = activity.name;
+    name.textContent = (isSelected ? '✓ ' : '') + activity.name;
     name.style.fontWeight = 'bold';
-    name.style.color = '#222';
+    name.style.color = isSelected ? '#FC4C02' : '#222';
 
     const details = L.DomUtil.create('div', '', item);
     details.textContent = `${activity.type} · ${activity.distance_km} km`;
     details.style.color = '#666';
     details.style.fontSize = '11px';
 
-    L.DomEvent.on(item, 'mouseover', () => { item.style.background = '#fdf1ec'; });
-    L.DomEvent.on(item, 'mouseout', () => { item.style.background = ''; });
+    L.DomEvent.on(item, 'mouseover', () => { item.style.background = '#fbe4d9'; });
+    L.DomEvent.on(item, 'mouseout', () => { item.style.background = restingBackground; });
     L.DomEvent.on(item, 'click', () => onActivityItemClick(activity.id));
   });
 }
 
+// Selecting/deselecting doesn't collapse the panel -- picking several
+// activities for the same multi-day trip is the common case, and closing
+// the panel after every click would force a re-open for each one.
 async function onActivityItemClick(activityId) {
-  await loadStravaActivity(activityId);
-  panelExpanded = false;
-  stravaPanelEl.style.display = 'none';
+  if (selectedActivities.has(String(activityId))) {
+    removeStravaRoute(activityId);
+    refreshActivityListSelection();
+    return;
+  }
+  await fetchAndAddRoute(activityId);
 }
 
 async function onPasteUrlClick() {
   const input = window.prompt('Paste a Strava activity URL or ID:');
   if (!input) return;
-  await loadStravaActivity(input);
+  await fetchAndAddRoute(input);
 }
 
 // Smooth, velocity-sensitive wheel zoom.

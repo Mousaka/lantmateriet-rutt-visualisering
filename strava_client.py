@@ -199,7 +199,10 @@ def fetch_activity_route(athlete_id, activity_id):
     coords = _simplify(coords, SIMPLIFY_TOLERANCE_DEGREES)
     return {
         "type": "Feature",
-        "properties": {},
+        # The frontend needs this to key a route by activity ID (e.g. to tell
+        # which of several simultaneously-shown routes to remove), since the
+        # input that was fetched with can be a bare ID or a full URL.
+        "properties": {"id": int(activity_id)},
         "geometry": {"type": "LineString", "coordinates": coords},
     }
 
