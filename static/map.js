@@ -95,7 +95,6 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
     const zoom = settled ? this._goalZoom : current + diff * 0.45;
 
     this._setZoomAroundNoReset(this._pivot, zoom);
-    this._redrawGpxLayer();
 
     if (this._active || !settled) {
       this._raf = requestAnimationFrame(() => this._step());
@@ -135,28 +134,6 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
     map._move(newCenter, zoom, { pinch: true, round: false });
   },
 
-  // The GPX polyline's SVG renderer would otherwise only be re-projected on
-  // a real view reset, same as tiles -- until then it's shown via Leaflet's
-  // CSS-transform preview (scaling the whole <svg>), which stretches the
-  // stroke into a fat, blurry line while zooming. Unlike tiles, redrawing a
-  // vector path is pure CPU (re-project a few hundred points, no network),
-  // so it's cheap enough to do every frame and keep it crisp throughout.
-  _redrawGpxLayer() {
-    if (!gpxLayer || !gpxRenderer) return;
-
-    // Resync the renderer's own zoom/center reference to *now*, so its
-    // container transform collapses back to scale 1 -- otherwise it'd keep
-    // applying a leftover CSS scale on top of paths we've just re-projected
-    // at the true current zoom, doubling the distortion instead of removing it.
-    gpxRenderer._update();
-    gpxRenderer._updateTransform(gpxRenderer._center, gpxRenderer._zoom);
-
-    gpxLayer.eachLayer((l) => {
-      if (l._project) l._project();
-      if (l._update) l._update();
-    });
-  },
-
   _onWheelEnd() {
     this._active = false;
     this._speed = 0;
@@ -175,4 +152,33 @@ fetch('/route.geojson')
       gpxRenderer = l._renderer;
     });
     map.fitBounds(gpxLayer.getBounds());
+
+    // The GPX polyline's SVG renderer reacts to the map's 'zoom' event by
+    // CSS-scaling its whole <svg> container (see Leaflet's Renderer._onZoom)
+    // -- that's what stretches the stroke into a fat, blurry line while
+    // zooming. 'zoom' fires per-frame not just from our own wheel handler
+    // above but from any Leaflet zoom driver that calls map._move with
+    // {pinch: true}, notably the *built-in* touch-pinch handler -- so
+    // hooking the fix to the event itself, rather than only calling it from
+    // the wheel handler's _step(), covers pinch zoom too. This listener must
+    // be registered after addTo() above so it runs after (and so undoes)
+    // the renderer's own 'zoom' listener, which addTo() just registered --
+    // Leaflet fires listeners in registration order. Unlike tiles, redrawing
+    // a vector path is pure CPU (re-project a few hundred points, no
+    // network), so it's cheap enough to do every frame and keep it crisp
+    // throughout.
+    map.on('zoom', () => {
+      // Resync the renderer's own zoom/center reference to *now*, so its
+      // container transform collapses back to scale 1 -- otherwise it'd
+      // keep applying a leftover CSS scale on top of paths we've just
+      // re-projected at the true current zoom, doubling the distortion
+      // instead of removing it.
+      gpxRenderer._update();
+      gpxRenderer._updateTransform(gpxRenderer._center, gpxRenderer._zoom);
+
+      gpxLayer.eachLayer((l) => {
+        if (l._project) l._project();
+        if (l._update) l._update();
+      });
+    });
   });
