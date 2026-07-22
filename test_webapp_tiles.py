@@ -44,6 +44,64 @@ def test_deep_zoom_still_zooms_but_requests_no_tiles_past_native_max(page):
     )
 
 
+def test_wheel_zoom_is_smooth_and_hard_clamps_at_the_max_zoom(page):
+    with page.expect_response(re.compile(r"/route\.geojson$")):
+        page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(1000)  # let the async fitBounds() from the GPX overlay settle
+
+    page.mouse.move(640, 400)
+
+    # A burst of zoom-in wheel ticks should move the zoom smoothly through
+    # fractional levels rather than snapping straight to the next integer.
+    zoom_trace = []
+    for _ in range(8):
+        page.mouse.wheel(0, -120)
+        zoom_trace.append(page.evaluate("map.getZoom()"))
+        page.wait_for_timeout(16)
+
+    fractional_steps = [z for z in zoom_trace if abs(z - round(z)) > 0.01]
+    assert fractional_steps, f"expected fractional zoom levels during a wheel burst, got {zoom_trace}"
+    assert zoom_trace == sorted(zoom_trace), f"zoom should increase monotonically while zooming in, got {zoom_trace}"
+
+    # A big zoom-in burst should clamp exactly at the configured max zoom (18),
+    # never past it.
+    for _ in range(40):
+        page.mouse.wheel(0, -200)
+    page.wait_for_timeout(800)
+    assert page.evaluate("map.getZoom()") == 18, "the zoom should clamp at the hard max"
+
+
+def test_fast_wheel_zoom_accelerates_relative_to_slow_wheel_zoom(page):
+    with page.expect_response(re.compile(r"/route\.geojson$")):
+        page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(1000)
+
+    def zoom_change(n_ticks, delay_ms):
+        # Start low with plenty of headroom below the max zoom (18) so a fast
+        # burst has room to show its full acceleration instead of clipping.
+        page.evaluate("map.setZoom(2, {animate: false})")
+        page.wait_for_timeout(300)
+        start = page.evaluate("map.getZoom()")
+        page.mouse.move(640, 400)
+        for _ in range(n_ticks):
+            page.mouse.wheel(0, -120)
+            if delay_ms:
+                page.wait_for_timeout(delay_ms)
+        page.wait_for_timeout(600)
+        return page.evaluate("map.getZoom()") - start
+
+    # A deliberate, evenly-paced scroll (one notch per second) should stay at
+    # the steady base rate; a rapid-fire burst of the same number of notches
+    # should accelerate well past it.
+    slow = zoom_change(n_ticks=5, delay_ms=1000)
+    fast = zoom_change(n_ticks=5, delay_ms=0)
+
+    assert fast > slow * 1.3, (
+        f"expected a fast wheel burst to zoom noticeably more than a slow one for the same "
+        f"number of ticks, got slow={slow:.3f} fast={fast:.3f}"
+    )
+
+
 def test_reported_failing_tile_directly(page):
     response = page.request.get(f"{BASE_URL}{FAILING_TILE_PATH}")
     assert response.status == 502, (

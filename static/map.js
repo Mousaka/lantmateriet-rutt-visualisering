@@ -1,11 +1,109 @@
-const map = L.map('map').setView([63.0, 12.5], 10); // rough default center over the Helags area
+const MIN_ZOOM = 0;
+const MAX_ZOOM = 18;
+
+// Zoom change per unit of wheel delta (as reported by L.DomEvent.getWheelDelta)
+// for slow, steady scrolling. A quick swipe/flick multiplies this by an
+// acceleration factor derived from how fast the wheel/trackpad is moving.
+const BASE_SENSITIVITY = 0.005;
+// How strongly wheel speed (delta px per ms) amplifies the zoom rate. Higher
+// means a fast flick zooms proportionally further past what its raw distance
+// would give a slow scroll.
+const ACCEL_GAIN = 1.6;
+
+const map = L.map('map', {
+  minZoom: MIN_ZOOM,
+  maxZoom: MAX_ZOOM,
+  zoomSnap: 0, // allow fractional zoom so tiles can be CSS-scaled between integer levels
+  zoomDelta: 1, // +/- buttons and keyboard zoom still step by a whole level
+  scrollWheelZoom: false, // replaced by L.Map.SmoothWheelZoom below
+}).setView([63.0, 12.5], 10); // rough default center over the Helags area
 
 L.tileLayer('/tiles/{z}/{x}/{y}.png', {
-  maxZoom: 18,
+  minZoom: MIN_ZOOM,
+  maxZoom: MAX_ZOOM,
   maxNativeZoom: 15, // Lantmäteriet's topowebb layer has no tiles past zoom 15;
                       // Leaflet upscales the z=15 tiles instead of requesting z>15.
   attribution: 'Lantmäteriet, CC0',
 }).addTo(map);
+
+// Smooth, velocity-sensitive wheel zoom.
+//
+// Leaflet's built-in scroll-wheel handler snaps straight to the next whole zoom
+// level on every tick. With zoomSnap:0 the map can instead sit at any fractional
+// zoom: Leaflet keeps showing the nearest integer zoom's tiles, CSS-scaled, and
+// only fetches a new tile layer once the (rounded) zoom actually changes. This
+// handler drives that fractional zoom continuously off the wheel/trackpad,
+// scaling the zoom rate by how fast the input is moving: a quick flick
+// accelerates the zoom, while slow, steady scrolling stays close to the base
+// linear rate.
+L.Map.SmoothWheelZoom = L.Handler.extend({
+  addHooks() {
+    L.DomEvent.on(this._map.getContainer(), 'wheel', this._onWheel, this);
+  },
+
+  removeHooks() {
+    L.DomEvent.off(this._map.getContainer(), 'wheel', this._onWheel, this);
+  },
+
+  _onWheel(e) {
+    const map = this._map;
+    L.DomEvent.stop(e);
+
+    this._pivot = map.mouseEventToContainerPoint(e);
+
+    const delta = L.DomEvent.getWheelDelta(e);
+    const now = performance.now();
+    // The first tick of a gesture has no prior event to measure a real
+    // interval against, so it can't be "fast" yet -- treat it as speed 0
+    // rather than guessing a default dt, which would fake an acceleration
+    // spike on every single isolated notch.
+    const speed = this._lastTime ? Math.abs(delta) / Math.min(now - this._lastTime, 200) : 0;
+    this._lastTime = now;
+
+    // Smoothed (EMA) speed of the wheel motion, in delta-units per ms, so a
+    // single jittery event can't swing the acceleration wildly.
+    this._speed = this._speed === undefined ? speed : this._speed + (speed - this._speed) * 0.5;
+
+    const acceleration = 1 + this._speed * ACCEL_GAIN;
+
+    if (!this._active) {
+      this._active = true;
+      this._goalZoom = map.getZoom();
+      map._stop();
+      this._step();
+    }
+
+    const goal = this._goalZoom + delta * BASE_SENSITIVITY * acceleration;
+    this._goalZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, goal));
+
+    clearTimeout(this._endTimer);
+    this._endTimer = setTimeout(() => this._onWheelEnd(), 200);
+  },
+
+  _step() {
+    const map = this._map;
+    const current = map.getZoom();
+    const diff = this._goalZoom - current;
+    const settled = Math.abs(diff) < 0.001;
+
+    map.setZoomAround(this._pivot, settled ? this._goalZoom : current + diff * 0.45, { animate: false });
+
+    if (this._active || !settled) {
+      this._raf = requestAnimationFrame(() => this._step());
+    } else {
+      this._raf = null;
+    }
+  },
+
+  _onWheelEnd() {
+    this._active = false;
+    this._speed = 0;
+    this._lastTime = null;
+  },
+});
+
+map.addHandler('smoothWheelZoom', L.Map.SmoothWheelZoom);
+map.smoothWheelZoom.enable();
 
 fetch('/route.geojson')
   .then((r) => r.json())
