@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+
+# Node
+node_modules/
+
+# Elm
+elm-stuff/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Cache
+.cache/
+.cache-loader/
+.tile_cache/
+
+# Build
+dist/
+build/
+
+# Logs
+logs/
+*.log
+
+# IDE
+.vscode/
+.idea/
+
