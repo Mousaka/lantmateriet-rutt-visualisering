@@ -75,6 +75,7 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
     if (!this._active) {
       this._active = true;
       this._goalZoom = map.getZoom();
+      this._startZoom = this._goalZoom;
       map._stop();
       this._step();
     }
@@ -100,11 +101,18 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
       this._raf = requestAnimationFrame(() => this._step());
     } else {
       this._raf = null;
-      // The gesture is at rest: do one real, full view reset so Leaflet's
-      // internal tile-layer state (pruning stale zoom levels, finalizing
-      // positions) is fully consistent, instead of staying in the
-      // lightweight per-frame preview state used while actively zooming.
-      map._resetView(map.getCenter(), zoom);
+      // The gesture is at rest: fire the same completion events Leaflet
+      // itself fires at the end of a move ('moveend', plus 'zoomend' if the
+      // zoom actually changed) so GridLayer fills in any edge tiles the
+      // per-frame preview skipped and the GPX renderer resyncs -- WITHOUT
+      // going through Map#_resetView. _resetView fires 'viewprereset' first,
+      // which GridLayer handles via _invalidateAll: it deletes every zoom
+      // level and every tile outright, forcing a full reload from scratch.
+      // That's harmless mid-gesture (there's no visible tile to lose), but
+      // doing it once the gesture is already settled and every tile is
+      // sitting there loaded is exactly what caused a grey flash right as
+      // zooming came to a stop.
+      map._moveEnd(this._startZoom !== zoom);
     }
   },
 

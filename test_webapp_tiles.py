@@ -175,6 +175,54 @@ def test_gpx_line_is_reprojected_every_frame_instead_of_css_stretched(page):
     )
 
 
+def test_tiles_dont_flash_grey_when_a_zoom_gesture_comes_to_rest(page):
+    with page.expect_response(re.compile(r"/route\.geojson$")):
+        page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(1000)
+
+    page.evaluate("map.setZoom(10, {animate: false})")
+    page.wait_for_timeout(500)
+    page.mouse.move(640, 400)
+
+    # Drive a short zoom burst, then stop and sample densely across the
+    # settle window (past the handler's 200ms end-of-gesture debounce). A
+    # full view reset at settle time would tear down every currently-loaded
+    # tile and level before rebuilding them from scratch, which briefly
+    # collapses the number of attached tiles to near zero -- a grey flash --
+    # even though nothing actually needed reloading.
+    for _ in range(10):
+        page.mouse.wheel(0, -120)
+        page.wait_for_timeout(30)
+
+    samples = []
+    for _ in range(20):
+        info = page.evaluate(
+            """
+            () => {
+              const tiles = Array.from(document.querySelectorAll('.leaflet-tile'));
+              const loaded = tiles.filter(t => t.classList.contains('leaflet-tile-loaded')).length;
+              return {total: tiles.length, loaded: loaded};
+            }
+            """
+        )
+        samples.append(info)
+        page.wait_for_timeout(20)
+
+    baseline = max(s["total"] for s in samples)
+    worst_total = min(s["total"] for s in samples)
+    worst_ratio = min((s["loaded"] / s["total"] if s["total"] else 1) for s in samples)
+
+    assert worst_total > baseline * 0.5, (
+        f"expected the attached tile count to stay roughly stable through the settle window, "
+        f"but it dropped from a baseline of {baseline} to {worst_total} -- tiles are being torn "
+        f"down and rebuilt from scratch right as the gesture comes to rest"
+    )
+    assert worst_ratio > 0.5, (
+        f"expected most tiles to stay visible through the settle window, but the loaded ratio "
+        f"dropped to {worst_ratio:.2f}"
+    )
+
+
 def test_reported_failing_tile_directly(page):
     response = page.request.get(f"{BASE_URL}{FAILING_TILE_PATH}")
     assert response.status == 502, (
