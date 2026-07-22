@@ -80,6 +80,14 @@ const map = L.map('map', {
   zoomSnap: 0, // allow fractional zoom so tiles can be CSS-scaled between integer levels
   zoomDelta: 1, // +/- buttons and keyboard zoom still step by a whole level
   scrollWheelZoom: false, // replaced by L.Map.SmoothWheelZoom below
+  // Leaflet's default SVG renderer only pre-renders vector paths (our GPX/
+  // Strava routes) within a padding of 10% of the viewport size beyond what's
+  // currently visible. Panning further than that buffer before the renderer's
+  // next 'moveend' redraw briefly clips the route -- it visibly vanishes at
+  // the pan's leading edge and pops back in once the redraw catches up. A
+  // bigger padding here (a fraction of viewport size, per side) pre-renders
+  // well past what's in view so ordinary panning stays inside the buffer.
+  renderer: L.svg({ padding: 2 }),
 }).setView([63.0, 12.5], 10); // rough default center over the Helags area
 
 L.tileLayer('/tiles/{z}/{x}/{y}.png', {
