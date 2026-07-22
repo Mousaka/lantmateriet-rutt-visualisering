@@ -108,6 +108,42 @@ let panelExpanded = false;
 
 const STRAVA_COLOR = '#FC4C02';
 const STRAVA_HOVER_COLOR = '#FF8A3D';
+const STRAVA_LINE_WEIGHT = 3;
+// Leaflet hit-tests the actual rendered stroke, so a route drawn at
+// STRAVA_LINE_WEIGHT alone is fiddly to click precisely. Each route is drawn
+// as two overlaid polylines: the visible one at STRAVA_LINE_WEIGHT, plus a
+// near-invisible one that does the actual hover/click handling, padded this
+// many px on *each* side of the visible line (a stroke's weight is centered
+// on the path, so the hit line's weight adds 2x this) -- see addStravaRoute.
+const STRAVA_CLICK_PADDING = 12;
+
+// A Leaflet popup stops its own wheel/touchstart events from ever reaching
+// the map (see DivOverlay._initLayout's disableScrollPropagation and
+// disableClickPropagation calls), so a scroll or pinch that happens to start
+// over the info box would otherwise do nothing instead of zooming the map --
+// surprising for a small info box with no scrollable content of its own.
+// stopPropagation only blocks the event from reaching *other* elements
+// (namely the map container, where our zoom handlers listen); it doesn't
+// stop other listeners bound to this same popup container, so forwarding the
+// event straight to the map's active zoom handler here still works even
+// though the event itself is stuck. The container is reused across
+// open/close cycles of the same popup, so a guard flag keeps this from
+// wiring the same container twice.
+map.on('popupopen', (e) => {
+  const container = e.popup._container;
+  if (container._zoomForwardBound) return;
+  container._zoomForwardBound = true;
+
+  // Leaflet blocks wheel propagation specifically at the popup's inner
+  // content node, while it blocks touchstart at the outer container -- so
+  // wheel needs forwarding wired at both levels to cover the content area as
+  // well as the close button/tip/padding around it, but touchstart only
+  // needs the outer container.
+  const forwardWheel = (we) => map.smoothWheelZoom._onWheel(we);
+  L.DomEvent.on(container, 'wheel', forwardWheel);
+  L.DomEvent.on(e.popup._contentNode, 'wheel', forwardWheel);
+  L.DomEvent.on(container, 'touchstart', (te) => map.touchZoom._onTouchStart(te));
+});
 
 // Renders start_date_local as a plain calendar date, sidestepping timezone
 // conversion entirely -- Strava's start_date_local is already the activity's
@@ -168,14 +204,49 @@ function fitToSelectedRoutes() {
 }
 
 function addStravaRoute(activityId, geojson) {
-  const layer = L.geoJSON(geojson, {
-    style: { color: STRAVA_COLOR, weight: 3 },
-    onEachFeature: (feature, featureLayer) => {
-      featureLayer.on('mouseover', () => featureLayer.setStyle({ color: STRAVA_HOVER_COLOR }));
-      featureLayer.on('mouseout', () => featureLayer.setStyle({ color: STRAVA_COLOR }));
-      featureLayer.bindPopup(buildActivityPopupHtml(feature.properties || {}));
-    },
-  }).addTo(map);
+  const latlngs = geojson.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+
+  // Sits underneath the visible line as a border, so it only peeks out
+  // around it instead of covering it. Hidden by default, shown only while
+  // this route's popup is open, to set the selected route apart from one
+  // that's merely hovered.
+  const selectedOutline = L.polyline(latlngs, {
+    color: '#fff',
+    weight: STRAVA_LINE_WEIGHT + 3,
+    opacity: 0,
+    interactive: false,
+  });
+
+  const visibleLine = L.polyline(latlngs, {
+    color: STRAVA_COLOR,
+    weight: STRAVA_LINE_WEIGHT,
+    interactive: false,
+  });
+
+  // Opacity is kept just above zero rather than exactly 0 -- some browsers
+  // stop hit-testing a stroke once its paint is fully transparent, which
+  // would make this line invisible to the mouse as well as the eye.
+  const hitLine = L.polyline(latlngs, {
+    color: STRAVA_COLOR,
+    weight: STRAVA_LINE_WEIGHT + STRAVA_CLICK_PADDING * 2,
+    opacity: 0.01,
+  });
+  hitLine.on('mouseover', () => visibleLine.setStyle({ color: STRAVA_HOVER_COLOR }));
+  hitLine.on('mouseout', () => visibleLine.setStyle({ color: STRAVA_COLOR }));
+  hitLine.on('popupopen', () => selectedOutline.setStyle({ opacity: 1 }));
+  hitLine.on('popupclose', () => selectedOutline.setStyle({ opacity: 0 }));
+  hitLine.bindPopup(buildActivityPopupHtml(geojson.properties || {}));
+  // A click anywhere in the hit line's wide padding still opens the popup at
+  // the exact clicked pixel by default, which points the popup's tip off to
+  // the side of the actual route whenever the click landed off the visible
+  // line. Snap it to the closest point on the line itself instead, right
+  // after the default open (which bindPopup already wired above).
+  hitLine.on('click', (e) => {
+    const closest = hitLine.closestLayerPoint(map.latLngToLayerPoint(e.latlng));
+    if (closest) hitLine.getPopup().setLatLng(map.layerPointToLatLng(closest));
+  });
+
+  const layer = L.featureGroup([selectedOutline, visibleLine, hitLine]).addTo(map);
   trackZoomSyncedLayer(layer);
   selectedActivities.set(String(activityId), layer);
   fitToSelectedRoutes();
