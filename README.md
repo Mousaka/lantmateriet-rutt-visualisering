@@ -49,8 +49,14 @@ Then open http://localhost:8080/ on the host. Substitute `<sandbox-name>` with `
 
 ## Strava integration
 
-A "Strava" button in the map's top-right corner lets you connect the app to your Strava account and
-then draw one of your activities on the map (in Strava orange, alongside the GPX route in red).
+A "Strava" button in the map's top-right corner lets each visitor connect *their own* Strava account
+and then draw one of their activities on the map (in Strava orange, alongside the GPX route in red).
+
+Each browser session goes through the real OAuth consent flow and gets its own Strava athlete ID,
+stored in a signed session cookie; the server keeps a separate access/refresh token pair per athlete
+ID in `.strava_tokens.json` (gitignored). Two different people using the app in two different
+browsers each authorize and see only their own activities — nobody can pull another user's private
+activity just by guessing an ID.
 
 You'll need a Strava API application (create one at https://www.strava.com/settings/api) with its
 **Authorization Callback Domain** set to `localhost`, plus these env vars:
@@ -64,22 +70,14 @@ python webapp.py
 `STRAVA_CLIENT_ID` isn't sensitive (it's part of the public OAuth authorize URL sent to the browser).
 `STRAVA_CLIENT_SECRET` is sensitive and is only ever used server-side to exchange/refresh tokens.
 
-If you already have an access token and refresh token for your app (e.g. from testing against the
-API directly), you can also set `STRAVA_ACCESS_TOKEN` / `STRAVA_REFRESH_TOKEN` to seed the token
-store on first run — otherwise, just click the Strava button and go through the normal OAuth consent
-flow. Either way, tokens are persisted to `.strava_tokens.json` (gitignored) and refreshed
-automatically as they expire.
-
 ### Setting up Strava secrets in a Claude Code sandbox
 
 Same `sbx secret set-custom` pattern as the Lantmäteriet credentials above, since
-`STRAVA_CLIENT_SECRET`/`STRAVA_ACCESS_TOKEN`/`STRAVA_REFRESH_TOKEN` are all sensitive and both the
-OAuth token endpoint and the activity API live on `www.strava.com`:
+`STRAVA_CLIENT_SECRET` is sensitive and both the OAuth token endpoint and the activity API live on
+`www.strava.com`:
 
 ```bash
 sbx secret set-custom claude-lantmatariet-gpx --host www.strava.com --env STRAVA_CLIENT_SECRET --value "$(op read 'op://...')"
-sbx secret set-custom claude-lantmatariet-gpx --host www.strava.com --env STRAVA_ACCESS_TOKEN --value "$(op read 'op://...')"
-sbx secret set-custom claude-lantmatariet-gpx --host www.strava.com --env STRAVA_REFRESH_TOKEN --value "$(op read 'op://...')"
 sbx policy allow network www.strava.com
 ```
 
@@ -91,6 +89,17 @@ echo 'export STRAVA_CLIENT_ID="..."' >> /etc/sandbox-persistent.sh
 
 If the sandbox already existed before the secrets above were created, apply the same manual
 `/etc/sandbox-persistent.sh` placeholder fix described in "If the sandbox already existed" below.
+
+**Gotcha:** unlike the Lantmäteriet credentials (sent as an HTTP Basic Auth header), Strava's OAuth
+token endpoint takes `client_id`/`client_secret` as POST body fields. In practice, the sandbox proxy
+does not substitute the real value for a placeholder that only appears in a request body — even
+though `sbx secret set-custom` is documented to support exactly this case ("the secret rides in a
+request body"). Confirmed by sending a deliberately-bogus `refresh_token` alongside the placeholder
+`client_secret`: Strava still rejected the *application* (not the token), proving the real secret
+never reached it. If `/strava/callback` 500s inside a sandbox with a real `client_secret` set via
+`sbx secret set-custom`, this is almost certainly why — the fix is to export the real
+`STRAVA_CLIENT_SECRET` value directly in `/etc/sandbox-persistent.sh` (bypassing the placeholder
+mechanism) for testing, rather than assuming the credential itself is wrong.
 
 ## Tests
 

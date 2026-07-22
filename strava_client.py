@@ -5,7 +5,7 @@ import re
 import requests
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-TOKEN_PATH = os.path.join(BASE_DIR, ".strava_tokens.json")
+TOKENS_PATH = os.path.join(BASE_DIR, ".strava_tokens.json")
 
 TOKEN_URL = "https://www.strava.com/oauth/token"
 AUTHORIZE_URL = "https://www.strava.com/oauth/authorize"
@@ -17,37 +17,26 @@ CLIENT_SECRET = os.environ.get("STRAVA_CLIENT_SECRET")
 ACTIVITY_ID_RE = re.compile(r"(\d+)/?$")
 
 
-def _load_tokens():
-    with open(TOKEN_PATH, "r") as f:
+def _load_all_tokens():
+    if not os.path.exists(TOKENS_PATH):
+        return {}
+    with open(TOKENS_PATH, "r") as f:
         return json.load(f)
 
 
-def _save_tokens(tokens):
-    with open(TOKEN_PATH, "w") as f:
-        json.dump(tokens, f)
+def _save_tokens_for_athlete(athlete_id, tokens):
+    all_tokens = _load_all_tokens()
+    all_tokens[str(athlete_id)] = tokens
+    with open(TOKENS_PATH, "w") as f:
+        json.dump(all_tokens, f)
 
 
-def bootstrap_tokens_if_missing():
-    if os.path.exists(TOKEN_PATH):
-        return
-
-    access_token = os.environ.get("STRAVA_ACCESS_TOKEN")
-    refresh_token = os.environ.get("STRAVA_REFRESH_TOKEN")
-    if not access_token or not refresh_token:
-        return
-
-    _save_tokens({
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "expires_at": 0,
-    })
-
-
-def is_connected():
-    return os.path.exists(TOKEN_PATH)
+def is_connected(athlete_id):
+    return athlete_id is not None and str(athlete_id) in _load_all_tokens()
 
 
 def exchange_code_for_tokens(code):
+    """Exchange an OAuth code for tokens, returning the athlete ID they belong to."""
     resp = requests.post(TOKEN_URL, data={
         "client_id": CLIENT_ID,
         "client_secret": CLIENT_SECRET,
@@ -56,21 +45,28 @@ def exchange_code_for_tokens(code):
     })
     resp.raise_for_status()
     data = resp.json()
-    _save_tokens({
+
+    athlete_id = data["athlete"]["id"]
+    _save_tokens_for_athlete(athlete_id, {
         "access_token": data["access_token"],
         "refresh_token": data["refresh_token"],
         "expires_at": data["expires_at"],
     })
+    return athlete_id
 
 
-def get_valid_access_token():
-    if not is_connected():
+def get_valid_access_token(athlete_id):
+    tokens = _load_all_tokens().get(str(athlete_id))
+    if not tokens:
         raise ValueError("Strava is not connected yet")
-    return _load_tokens()["access_token"]
+    return tokens["access_token"]
 
 
-def refresh_access_token():
-    tokens = _load_tokens()
+def refresh_access_token(athlete_id):
+    tokens = _load_all_tokens().get(str(athlete_id))
+    if not tokens:
+        raise ValueError("Strava is not connected yet")
+
     resp = requests.post(TOKEN_URL, data={
         "client_id": CLIENT_ID,
         "client_secret": CLIENT_SECRET,
@@ -79,7 +75,7 @@ def refresh_access_token():
     })
     resp.raise_for_status()
     data = resp.json()
-    _save_tokens({
+    _save_tokens_for_athlete(athlete_id, {
         "access_token": data["access_token"],
         "refresh_token": data["refresh_token"],
         "expires_at": data["expires_at"],
@@ -102,15 +98,15 @@ def _get_streams(activity_id, access_token):
     )
 
 
-def fetch_activity_route(activity_id):
-    access_token = get_valid_access_token()
+def fetch_activity_route(athlete_id, activity_id):
+    access_token = get_valid_access_token(athlete_id)
     resp = _get_streams(activity_id, access_token)
 
     if resp.status_code == 401:
         # Access token expired -- refresh once and retry, rather than
         # pre-emptively refreshing on every call (Strava rotates the refresh
         # token on each use, so it's best kept to a minimum).
-        access_token = refresh_access_token()
+        access_token = refresh_access_token(athlete_id)
         resp = _get_streams(activity_id, access_token)
 
     if resp.status_code == 404:

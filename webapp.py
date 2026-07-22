@@ -1,18 +1,37 @@
 import json
 import os
+import secrets
 
 import gpxpy
 import requests
-from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory
+from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, session
 from requests.auth import HTTPBasicAuth
 
 import strava_client
 from lantmateriet_tiles import get_tile_url
 
-GPX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Helags__Lunndörren.gpx")
-TILE_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".tile_cache", "proxy")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+GPX_PATH = os.path.join(BASE_DIR, "Helags__Lunndörren.gpx")
+TILE_CACHE_DIR = os.path.join(BASE_DIR, ".tile_cache", "proxy")
+SECRET_KEY_PATH = os.path.join(BASE_DIR, ".flask_secret_key")
 
 app = Flask(__name__, static_folder="static", static_url_path="")
+
+
+def _get_or_create_secret_key():
+    if os.path.exists(SECRET_KEY_PATH):
+        with open(SECRET_KEY_PATH, "r") as f:
+            return f.read().strip()
+
+    key = secrets.token_hex(32)
+    with open(SECRET_KEY_PATH, "w") as f:
+        f.write(key)
+    return key
+
+
+# Signs the session cookie that ties a browser to its own Strava athlete ID --
+# each visitor connects (and can only fetch) their own activities.
+app.secret_key = _get_or_create_secret_key()
 
 username = os.environ["LANTMATERIET_USERNAME"]
 password = os.environ["LANTMATERIET_PASSWORD"]
@@ -20,8 +39,6 @@ auth = HTTPBasicAuth(username, password)
 
 tile_url_template = get_tile_url(username, password)
 print(f"Resolved tile URL template: {tile_url_template}")
-
-strava_client.bootstrap_tokens_if_missing()
 
 
 def _route_geojson():
@@ -74,6 +91,9 @@ def route():
 
 @app.route("/strava/connect")
 def strava_connect():
+    state = secrets.token_urlsafe(16)
+    session["strava_oauth_state"] = state
+
     redirect_uri = request.url_root.rstrip("/") + "/strava/callback"
     params = {
         "client_id": strava_client.CLIENT_ID,
@@ -81,6 +101,7 @@ def strava_connect():
         "response_type": "code",
         "approval_prompt": "auto",
         "scope": "activity:read_all",
+        "state": state,
     }
     query = "&".join(f"{k}={requests.utils.quote(str(v))}" for k, v in params.items())
     return redirect(f"{strava_client.AUTHORIZE_URL}?{query}")
@@ -92,25 +113,34 @@ def strava_callback():
     if error:
         return f"Strava authorization failed: {error}", 400
 
+    expected_state = session.pop("strava_oauth_state", None)
+    if not expected_state or request.args.get("state") != expected_state:
+        return "Strava authorization failed: invalid state", 400
+
     code = request.args.get("code")
     if not code:
         return "Strava authorization failed: no code returned", 400
 
-    strava_client.exchange_code_for_tokens(code)
+    athlete_id = strava_client.exchange_code_for_tokens(code)
+    session["strava_athlete_id"] = athlete_id
     return redirect("/")
 
 
 @app.route("/strava/status")
 def strava_status():
-    return jsonify({"connected": strava_client.is_connected()})
+    return jsonify({"connected": strava_client.is_connected(session.get("strava_athlete_id"))})
 
 
 @app.route("/strava/activity")
 def strava_activity():
+    athlete_id = session.get("strava_athlete_id")
+    if not strava_client.is_connected(athlete_id):
+        return jsonify({"error": "Connect to Strava first"}), 400
+
     user_input = request.args.get("input", "")
     try:
         activity_id = strava_client.parse_activity_id(user_input)
-        geojson = strava_client.fetch_activity_route(activity_id)
+        geojson = strava_client.fetch_activity_route(athlete_id, activity_id)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 
