@@ -34,6 +34,38 @@ LANTMATERIET_USERNAME=... LANTMATERIET_PASSWORD=... python webapp.py
 Then open http://localhost:5000/ in a browser. Fetched tiles are cached on disk under
 `.tile_cache/proxy/`.
 
+### Exposing the server from inside a Claude Code sandbox
+
+The server binds to `host="::"` so it accepts connections on both IPv4 and IPv6, which is required
+for `sbx ports --publish` to work correctly (see comment in `webapp.py`). To reach it from your
+host browser, publish the port from the host:
+
+```bash
+sbx ports <sandbox-name> --publish 8080:5000/tcp
+```
+
+Then open http://localhost:8080/ on the host. Substitute `<sandbox-name>` with `$SANDBOX_VM_ID`
+(run `echo $SANDBOX_VM_ID` inside the sandbox to find it).
+
+## Tests
+
+Tests use `pytest` with `pytest-playwright` to drive a real browser against the running server.
+
+```bash
+python3 -m pip install --break-system-packages pytest pytest-playwright
+python3 -m playwright install --with-deps chromium
+```
+
+Start the server in one terminal (`LANTMATERIET_USERNAME=... LANTMATERIET_PASSWORD=... python webapp.py`),
+then in another terminal:
+
+```bash
+python3 -m pytest test_webapp_tiles.py -v --browser chromium
+```
+
+The tests hit `http://localhost:5000` directly, so the server must already be running — they don't
+start it themselves.
+
 ## Developer environment with Claude Code (sbx)
 
 ### Python environment inside the sandbox
