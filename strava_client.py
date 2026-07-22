@@ -152,24 +152,37 @@ def parse_activity_id(user_input):
     return match.group(1)
 
 
-def _get_streams(activity_id, access_token):
-    return requests.get(
-        f"{API_BASE}/activities/{activity_id}/streams",
-        params={"keys": "latlng", "key_by_type": "true"},
+def _authorized_get(athlete_id, path, params=None):
+    """GET API_BASE+path with the athlete's token, refreshing once and
+    retrying on a 401 (Strava rotates the refresh token on each use, so
+    refreshes are kept to a minimum rather than done pre-emptively).
+
+    Returns the raw Response -- callers own status-code interpretation.
+    """
+    access_token = get_valid_access_token(athlete_id)
+    resp = requests.get(
+        f"{API_BASE}{path}",
+        params=params,
         headers={"Authorization": f"Bearer {access_token}"},
     )
 
+    if resp.status_code == 401:
+        access_token = refresh_access_token(athlete_id)
+        resp = requests.get(
+            f"{API_BASE}{path}",
+            params=params,
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+
+    return resp
+
 
 def fetch_activity_route(athlete_id, activity_id):
-    access_token = get_valid_access_token(athlete_id)
-    resp = _get_streams(activity_id, access_token)
-
-    if resp.status_code == 401:
-        # Access token expired -- refresh once and retry, rather than
-        # pre-emptively refreshing on every call (Strava rotates the refresh
-        # token on each use, so it's best kept to a minimum).
-        access_token = refresh_access_token(athlete_id)
-        resp = _get_streams(activity_id, access_token)
+    resp = _authorized_get(
+        athlete_id,
+        f"/activities/{activity_id}/streams",
+        {"keys": "latlng", "key_by_type": "true"},
+    )
 
     if resp.status_code == 404:
         raise ValueError(f"Activity {activity_id} was not found (or isn't yours)")
@@ -189,3 +202,24 @@ def fetch_activity_route(athlete_id, activity_id):
         "properties": {},
         "geometry": {"type": "LineString", "coordinates": coords},
     }
+
+
+def fetch_recent_activities(athlete_id, count=10):
+    """Return the athlete's `count` most recent activities (newest first) as
+    a list of summary dicts, ready to hand to the frontend as-is."""
+    resp = _authorized_get(athlete_id, "/athlete/activities", {"per_page": count})
+
+    if resp.status_code == 429:
+        raise ValueError("Strava rate limit reached -- please wait a few minutes and try again")
+    resp.raise_for_status()
+
+    activities = resp.json()
+    return [
+        {
+            "id": a["id"],
+            "name": a["name"],
+            "type": a.get("sport_type") or a.get("type"),
+            "distance_km": round(a.get("distance", 0) / 1000, 1),
+        }
+        for a in activities
+    ]

@@ -43,17 +43,48 @@ L.tileLayer('/tiles/{z}/{x}/{y}.png', {
 }).addTo(map);
 
 // Strava button (top-right): connects the app to Strava if not connected yet,
-// otherwise prompts for an activity URL/ID and draws its route on the map
-// alongside the GPX track, in Strava's brand orange so the two are easy to
-// tell apart.
+// otherwise expands a discreet list of the athlete's last 10 activities --
+// clicking one draws its route on the map alongside the GPX track, in
+// Strava's brand orange so the two are easy to tell apart. A "paste a URL
+// instead" link inside the panel keeps the original manual flow available
+// for activities outside the last 10 (e.g. someone else's, or older).
 let stravaLayer = null;
+let activitiesCache = null; // fetched once per page load; null = not yet fetched, or last fetch failed
+let panelExpanded = false;
+
+let stravaPanelEl = null;
+let stravaStatusEl = null;
+let stravaListEl = null;
+
+function drawStravaRoute(geojson) {
+  if (stravaLayer) {
+    zoomSyncedLayers.delete(stravaLayer);
+    map.removeLayer(stravaLayer);
+  }
+  stravaLayer = L.geoJSON(geojson, { style: { color: '#FC4C02', weight: 3 } }).addTo(map);
+  zoomSyncedLayers.add(stravaLayer);
+  map.fitBounds(stravaLayer.getBounds());
+}
+
+async function loadStravaActivity(input) {
+  const resp = await fetch(`/strava/activity?input=${encodeURIComponent(input)}`);
+  const body = await resp.json();
+  if (!resp.ok) {
+    alert(body.error || 'Failed to load that Strava activity.');
+    return;
+  }
+  drawStravaRoute(body);
+}
 
 const StravaControl = L.Control.extend({
   options: { position: 'topright' },
 
   onAdd() {
-    const button = L.DomUtil.create('button', 'strava-button');
+    const container = L.DomUtil.create('div', 'strava-control');
+
+    const button = L.DomUtil.create('button', 'strava-button', container);
     button.textContent = 'Strava';
+    button.style.display = 'block';
     button.style.background = '#FC4C02';
     button.style.color = '#fff';
     button.style.border = 'none';
@@ -64,39 +95,131 @@ const StravaControl = L.Control.extend({
     button.style.cursor = 'pointer';
     button.style.boxShadow = '0 1px 4px rgba(0,0,0,0.4)';
 
-    L.DomEvent.disableClickPropagation(button);
-    L.DomEvent.on(button, 'click', onStravaButtonClick);
+    // Starts hidden -- the panel must never auto-expand, including right
+    // after the OAuth redirect back to '/', so the map-centric UI stays
+    // uncluttered until the user deliberately clicks the button.
+    const panel = L.DomUtil.create('div', 'strava-panel', container);
+    panel.style.display = 'none';
+    panel.style.marginTop = '4px';
+    panel.style.width = '220px';
+    panel.style.maxHeight = '260px';
+    panel.style.overflowY = 'auto';
+    panel.style.background = '#fff';
+    panel.style.borderRadius = '4px';
+    panel.style.boxShadow = '0 1px 4px rgba(0,0,0,0.4)';
+    panel.style.fontFamily = 'sans-serif';
+    panel.style.fontSize = '12px';
+    panel.style.padding = '6px 8px';
 
-    return button;
+    const status = L.DomUtil.create('div', 'strava-panel-status', panel);
+    status.style.color = '#666';
+    status.style.padding = '4px 2px';
+
+    const list = L.DomUtil.create('ul', 'strava-activity-list', panel);
+    list.style.listStyle = 'none';
+    list.style.margin = '0';
+    list.style.padding = '0';
+
+    const pasteLink = L.DomUtil.create('a', 'strava-paste-link', panel);
+    pasteLink.textContent = 'Paste a URL instead';
+    pasteLink.href = '#';
+    pasteLink.style.display = 'block';
+    pasteLink.style.color = '#FC4C02';
+    pasteLink.style.fontSize = '11px';
+    pasteLink.style.padding = '6px 2px 2px';
+    pasteLink.style.marginTop = '4px';
+    pasteLink.style.borderTop = '1px solid #eee';
+    L.DomEvent.on(pasteLink, 'click', (e) => {
+      e.preventDefault();
+      onPasteUrlClick();
+    });
+
+    stravaPanelEl = panel;
+    stravaStatusEl = status;
+    stravaListEl = list;
+
+    L.DomEvent.disableClickPropagation(container);
+    L.DomEvent.on(button, 'click', onStravaButtonToggle);
+
+    return container;
   },
 });
 
 map.addControl(new StravaControl());
 
-async function onStravaButtonClick() {
+async function onStravaButtonToggle() {
   const status = await fetch('/strava/status').then((r) => r.json());
   if (!status.connected) {
     window.location.href = '/strava/connect';
     return;
   }
 
-  const input = window.prompt('Paste a Strava activity URL or ID:');
-  if (!input) return;
+  panelExpanded = !panelExpanded;
+  stravaPanelEl.style.display = panelExpanded ? 'block' : 'none';
 
-  const resp = await fetch(`/strava/activity?input=${encodeURIComponent(input)}`);
+  if (panelExpanded && activitiesCache === null) {
+    await loadActivitiesList();
+  }
+}
+
+async function loadActivitiesList() {
+  stravaListEl.innerHTML = '';
+  stravaStatusEl.textContent = 'Loading…';
+
+  const resp = await fetch('/strava/activities');
   const body = await resp.json();
   if (!resp.ok) {
-    alert(body.error || 'Failed to load that Strava activity.');
+    // Leave activitiesCache as null so the next expand retries instead of
+    // caching a transient failure (e.g. a rate limit).
+    stravaStatusEl.textContent = body.error || 'Failed to load activities.';
     return;
   }
 
-  if (stravaLayer) {
-    zoomSyncedLayers.delete(stravaLayer);
-    map.removeLayer(stravaLayer);
+  activitiesCache = body.activities;
+  renderActivityList(activitiesCache);
+}
+
+function renderActivityList(activities) {
+  stravaListEl.innerHTML = '';
+
+  if (activities.length === 0) {
+    stravaStatusEl.textContent = 'No recent activities.';
+    return;
   }
-  stravaLayer = L.geoJSON(body, { style: { color: '#FC4C02', weight: 3 } }).addTo(map);
-  zoomSyncedLayers.add(stravaLayer);
-  map.fitBounds(stravaLayer.getBounds());
+
+  stravaStatusEl.textContent = '';
+  activities.forEach((activity) => {
+    const item = L.DomUtil.create('li', 'strava-activity-item', stravaListEl);
+    item.style.cursor = 'pointer';
+    item.style.padding = '6px 2px';
+    item.style.borderBottom = '1px solid #eee';
+
+    const name = L.DomUtil.create('div', '', item);
+    name.textContent = activity.name;
+    name.style.fontWeight = 'bold';
+    name.style.color = '#222';
+
+    const details = L.DomUtil.create('div', '', item);
+    details.textContent = `${activity.type} · ${activity.distance_km} km`;
+    details.style.color = '#666';
+    details.style.fontSize = '11px';
+
+    L.DomEvent.on(item, 'mouseover', () => { item.style.background = '#fdf1ec'; });
+    L.DomEvent.on(item, 'mouseout', () => { item.style.background = ''; });
+    L.DomEvent.on(item, 'click', () => onActivityItemClick(activity.id));
+  });
+}
+
+async function onActivityItemClick(activityId) {
+  await loadStravaActivity(activityId);
+  panelExpanded = false;
+  stravaPanelEl.style.display = 'none';
+}
+
+async function onPasteUrlClick() {
+  const input = window.prompt('Paste a Strava activity URL or ID:');
+  if (!input) return;
+  await loadStravaActivity(input);
 }
 
 // Smooth, velocity-sensitive wheel zoom.

@@ -147,6 +147,20 @@ def strava_activity():
     return jsonify(geojson)
 
 
+@app.route("/strava/activities")
+def strava_activities():
+    athlete_id = session.get("strava_athlete_id")
+    if not strava_client.is_connected(athlete_id):
+        return jsonify({"error": "Connect to Strava first"}), 400
+
+    try:
+        activities = strava_client.fetch_recent_activities(athlete_id, count=10)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    return jsonify({"activities": activities})
+
+
 if __name__ == "__main__":
     # host="::" so the port is reachable via sandbox port publishing over both
     # IPv4 and IPv6 (Linux dual-stack sockets accept IPv4 traffic on a "::"
