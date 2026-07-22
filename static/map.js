@@ -16,6 +16,16 @@ const ACCEL_GAIN = 1.6;
 let gpxLayer = null;
 let gpxRenderer = null;
 
+// Every vector layer that needs the same per-frame re-projection during a
+// smooth zoom gesture (see the 'zoom' handler below). GPX and Strava layers
+// share Leaflet's single default SVG renderer per pane, so resyncing that
+// renderer's transform (via gpxRenderer) fixes the container for all of
+// them -- but each layer's own points still need re-projecting individually,
+// so every layer drawn on top of the GPX track must be tracked here too or
+// it'll keep rendering at its stale (pre-gesture) projection until the
+// gesture ends.
+const zoomSyncedLayers = new Set();
+
 const map = L.map('map', {
   minZoom: MIN_ZOOM,
   maxZoom: MAX_ZOOM,
@@ -80,8 +90,12 @@ async function onStravaButtonClick() {
     return;
   }
 
-  if (stravaLayer) map.removeLayer(stravaLayer);
+  if (stravaLayer) {
+    zoomSyncedLayers.delete(stravaLayer);
+    map.removeLayer(stravaLayer);
+  }
   stravaLayer = L.geoJSON(body, { style: { color: '#FC4C02', weight: 3 } }).addTo(map);
+  zoomSyncedLayers.add(stravaLayer);
   map.fitBounds(stravaLayer.getBounds());
 }
 
@@ -204,6 +218,7 @@ fetch('/route.geojson')
     gpxLayer.eachLayer((l) => {
       gpxRenderer = l._renderer;
     });
+    zoomSyncedLayers.add(gpxLayer);
     map.fitBounds(gpxLayer.getBounds());
 
     // The GPX polyline's SVG renderer reacts to the map's 'zoom' event by
@@ -219,19 +234,25 @@ fetch('/route.geojson')
     // Leaflet fires listeners in registration order. Unlike tiles, redrawing
     // a vector path is pure CPU (re-project a few hundred points, no
     // network), so it's cheap enough to do every frame and keep it crisp
-    // throughout.
+    // throughout. (Dense layers -- e.g. a Strava activity recorded at 1Hz --
+    // are decimated server-side before they ever reach here, see
+    // strava_client._simplify, so this stays cheap even for hour-long tracks.)
     map.on('zoom', () => {
       // Resync the renderer's own zoom/center reference to *now*, so its
       // container transform collapses back to scale 1 -- otherwise it'd
       // keep applying a leftover CSS scale on top of paths we've just
       // re-projected at the true current zoom, doubling the distortion
-      // instead of removing it.
+      // instead of removing it. All vector layers share this one renderer
+      // (Leaflet's default per-pane SVG renderer), so resyncing it once
+      // here covers every layer in zoomSyncedLayers.
       gpxRenderer._update();
       gpxRenderer._updateTransform(gpxRenderer._center, gpxRenderer._zoom);
 
-      gpxLayer.eachLayer((l) => {
-        if (l._project) l._project();
-        if (l._update) l._update();
+      zoomSyncedLayers.forEach((layer) => {
+        layer.eachLayer((l) => {
+          if (l._project) l._project();
+          if (l._update) l._update();
+        });
       });
     });
   });

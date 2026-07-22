@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 
@@ -15,6 +16,67 @@ CLIENT_ID = os.environ.get("STRAVA_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("STRAVA_CLIENT_SECRET")
 
 ACTIVITY_ID_RE = re.compile(r"(\d+)/?$")
+
+# Strava's latlng stream is recorded at up to 1Hz, so an hour-long activity
+# can carry tens of thousands of points -- an order of magnitude more than
+# the (already GPS-recorded) base GPX track. The map re-projects every point
+# of every rendered layer on each animation frame of a zoom gesture, so
+# leaving a stream at full density is what made zooming noticeably laggy
+# once a Strava route was on screen. Simplifying here trims that down before
+# it ever reaches the browser, well below what's visually distinguishable at
+# the zoom levels the map renders (Lantmäteriet topowebb tops out at z15).
+SIMPLIFY_TOLERANCE_DEGREES = 0.00002  # ~2m at Swedish latitudes
+
+
+def _perpendicular_distance(point, start, end, lon_scale):
+    # Longitude degrees cover less ground than latitude degrees away from the
+    # equator, so scale by cos(latitude) -- otherwise tolerance would mean a
+    # different physical distance depending on which way the track runs.
+    px, py = point[0] * lon_scale, point[1]
+    sx, sy = start[0] * lon_scale, start[1]
+    ex, ey = end[0] * lon_scale, end[1]
+
+    if (sx, sy) == (ex, ey):
+        return math.hypot(px - sx, py - sy)
+
+    num = abs((ey - sy) * px - (ex - sx) * py + ex * sy - ey * sx)
+    den = math.hypot(ey - sy, ex - sx)
+    return num / den
+
+
+def _simplify(coords, tolerance):
+    """Ramer-Douglas-Peucker simplification of a [lon, lat] coordinate list.
+
+    Iterative (not recursive) so a long, mostly-straight activity can't run
+    into Python's recursion limit.
+    """
+    if len(coords) < 3:
+        return coords
+
+    lon_scale = math.cos(math.radians(coords[0][1]))
+
+    keep = [False] * len(coords)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(coords) - 1)]
+
+    while stack:
+        start, end = stack.pop()
+        if end - start < 2:
+            continue
+
+        dmax = 0.0
+        index = start
+        for i in range(start + 1, end):
+            d = _perpendicular_distance(coords[i], coords[start], coords[end], lon_scale)
+            if d > dmax:
+                index, dmax = i, d
+
+        if dmax > tolerance:
+            keep[index] = True
+            stack.append((start, index))
+            stack.append((index, end))
+
+    return [c for c, k in zip(coords, keep) if k]
 
 
 def _load_all_tokens():
@@ -121,6 +183,7 @@ def fetch_activity_route(athlete_id, activity_id):
         raise ValueError(f"Activity {activity_id} has no GPS data")
 
     coords = [[lon, lat] for lat, lon in latlng]
+    coords = _simplify(coords, SIMPLIFY_TOLERANCE_DEGREES)
     return {
         "type": "Feature",
         "properties": {},
