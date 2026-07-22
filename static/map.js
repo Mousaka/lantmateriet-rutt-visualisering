@@ -223,6 +223,9 @@ const StravaControl = L.Control.extend({
     stravaListEl = list;
 
     L.DomEvent.disableClickPropagation(container);
+    // Without this, a wheel scroll over the (scrollable) panel bubbles up to
+    // the map and zooms it instead of scrolling the activity list.
+    L.DomEvent.disableScrollPropagation(panel);
     L.DomEvent.on(button, 'click', onStravaButtonToggle);
 
     return container;
