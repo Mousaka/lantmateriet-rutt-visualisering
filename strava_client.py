@@ -197,12 +197,27 @@ def fetch_activity_route(athlete_id, activity_id):
 
     coords = [[lon, lat] for lat, lon in latlng]
     coords = _simplify(coords, SIMPLIFY_TOLERANCE_DEGREES)
+
+    # A second call for the activity's own detail fields (name/date/distance/
+    # duration/elevation) -- the streams endpoint above only carries the raw
+    # latlng samples, not any of the summary info the frontend's popup shows.
+    details = _authorized_get(athlete_id, f"/activities/{activity_id}").json()
+
     return {
         "type": "Feature",
-        # The frontend needs this to key a route by activity ID (e.g. to tell
-        # which of several simultaneously-shown routes to remove), since the
-        # input that was fetched with can be a bare ID or a full URL.
-        "properties": {"id": int(activity_id)},
+        "properties": {
+            # The frontend needs this to key a route by activity ID (e.g. to
+            # tell which of several simultaneously-shown routes to remove),
+            # since the input that was fetched with can be a bare ID or a
+            # full URL.
+            "id": int(activity_id),
+            "name": details.get("name"),
+            "type": details.get("sport_type") or details.get("type"),
+            "distance_km": round(details.get("distance", 0) / 1000, 1),
+            "moving_time_s": details.get("moving_time", 0),
+            "elevation_gain_m": round(details.get("total_elevation_gain", 0)),
+            "start_date_local": details.get("start_date_local"),
+        },
         "geometry": {"type": "LineString", "coordinates": coords},
     }
 

@@ -106,6 +106,54 @@ let selectedActivities = new Map();
 let activitiesCache = null; // fetched once per page load; null = not yet fetched, or last fetch failed
 let panelExpanded = false;
 
+const STRAVA_COLOR = '#FC4C02';
+const STRAVA_HOVER_COLOR = '#FF8A3D';
+
+// Renders start_date_local as a plain calendar date, sidestepping timezone
+// conversion entirely -- Strava's start_date_local is already the activity's
+// local time but (confusingly) suffixed like UTC, so parsing it as a full
+// Date and letting the browser convert timezones could shift it a day near
+// midnight. Building the Date from just the Y/M/D components avoids that.
+function formatActivityDate(startDateLocal) {
+  if (!startDateLocal) return 'Unknown date';
+  const [year, month, day] = startDateLocal.split('T')[0].split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric',
+  });
+}
+
+function formatDuration(totalSeconds) {
+  if (totalSeconds == null) return 'Unknown';
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.round((totalSeconds % 3600) / 60);
+  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str == null ? '' : str;
+  return div.innerHTML;
+}
+
+function buildActivityPopupHtml(props) {
+  const name = escapeHtml(props.name || 'Untitled activity');
+  const type = escapeHtml(props.type || 'Activity');
+  const date = escapeHtml(formatActivityDate(props.start_date_local));
+  const distance = props.distance_km != null ? `${props.distance_km} km` : 'Unknown';
+  const duration = formatDuration(props.moving_time_s);
+  const elevation = props.elevation_gain_m != null ? `${props.elevation_gain_m} m` : 'Unknown';
+
+  return `
+    <div style="font-family: sans-serif; font-size: 12px; min-width: 150px;">
+      <div style="font-weight: bold; margin-bottom: 4px;">${name}</div>
+      <div style="color: #666; margin-bottom: 4px;">${date} · ${type}</div>
+      <div>Distance: ${distance}</div>
+      <div>Duration: ${duration}</div>
+      <div>Elevation gain: ${elevation}</div>
+    </div>
+  `;
+}
+
 let stravaPanelEl = null;
 let stravaStatusEl = null;
 let stravaListEl = null;
@@ -120,7 +168,14 @@ function fitToSelectedRoutes() {
 }
 
 function addStravaRoute(activityId, geojson) {
-  const layer = L.geoJSON(geojson, { style: { color: '#FC4C02', weight: 3 } }).addTo(map);
+  const layer = L.geoJSON(geojson, {
+    style: { color: STRAVA_COLOR, weight: 3 },
+    onEachFeature: (feature, featureLayer) => {
+      featureLayer.on('mouseover', () => featureLayer.setStyle({ color: STRAVA_HOVER_COLOR }));
+      featureLayer.on('mouseout', () => featureLayer.setStyle({ color: STRAVA_COLOR }));
+      featureLayer.bindPopup(buildActivityPopupHtml(feature.properties || {}));
+    },
+  }).addTo(map);
   trackZoomSyncedLayer(layer);
   selectedActivities.set(String(activityId), layer);
   fitToSelectedRoutes();
