@@ -22,13 +22,8 @@ def test_deep_zoom_still_zooms_but_requests_no_tiles_past_native_max(page):
 
     page.on("request", on_request)
 
-    with page.expect_response(re.compile(r"/route\.geojson$")):
-        page.goto(f"{BASE_URL}/")
-
-    # map.js calls fitBounds() once the GPX overlay loads, which changes the
-    # zoom level asynchronously; let that settle first so it doesn't clobber
-    # the setZoom() below.
-    page.wait_for_timeout(1000)
+    page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(500)  # let the initial tile requests settle
 
     # Zoom in well past MAX_NATIVE_ZOOM. `map` is the top-level const from
     # map.js, reachable here since it's a classic (non-module) script sharing
@@ -45,9 +40,8 @@ def test_deep_zoom_still_zooms_but_requests_no_tiles_past_native_max(page):
 
 
 def test_wheel_zoom_is_smooth_and_hard_clamps_at_the_max_zoom(page):
-    with page.expect_response(re.compile(r"/route\.geojson$")):
-        page.goto(f"{BASE_URL}/")
-    page.wait_for_timeout(1000)  # let the async fitBounds() from the GPX overlay settle
+    page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(300)  # let the initial view settle
 
     page.mouse.move(640, 400)
 
@@ -72,9 +66,8 @@ def test_wheel_zoom_is_smooth_and_hard_clamps_at_the_max_zoom(page):
 
 
 def test_fast_wheel_zoom_accelerates_relative_to_slow_wheel_zoom(page):
-    with page.expect_response(re.compile(r"/route\.geojson$")):
-        page.goto(f"{BASE_URL}/")
-    page.wait_for_timeout(1000)
+    page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(300)
 
     def zoom_change(n_ticks, delay_ms):
         # Start low with plenty of headroom below the max zoom (18) so a fast
@@ -103,9 +96,8 @@ def test_fast_wheel_zoom_accelerates_relative_to_slow_wheel_zoom(page):
 
 
 def test_tiles_stay_visible_while_zooming_instead_of_flashing_grey(page):
-    with page.expect_response(re.compile(r"/route\.geojson$")):
-        page.goto(f"{BASE_URL}/")
-    page.wait_for_timeout(1000)
+    page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(300)
 
     page.evaluate("map.setZoom(10, {animate: false})")
     page.wait_for_timeout(500)
@@ -140,16 +132,37 @@ def test_tiles_stay_visible_while_zooming_instead_of_flashing_grey(page):
     )
 
 
-def test_gpx_line_is_reprojected_every_frame_instead_of_css_stretched(page):
-    with page.expect_response(re.compile(r"/route\.geojson$")):
-        page.goto(f"{BASE_URL}/")
-    page.wait_for_timeout(1000)
+def test_route_line_is_reprojected_every_frame_instead_of_css_stretched(page):
+    # There's no route on the map by default any more, so drive one on via
+    # the same "paste a URL" flow the app exposes -- the reprojection
+    # behavior under test applies to any vector layer drawn over the tiles
+    # (Strava or otherwise), not something GPX-specific.
+    sample_route = {
+        "type": "Feature",
+        "properties": {},
+        "geometry": {
+            "type": "LineString",
+            "coordinates": [[12.5, 63.0], [12.52, 63.01], [12.55, 63.02], [12.58, 63.03]],
+        },
+    }
+    page.route(re.compile(r"/strava/status$"), lambda route: route.fulfill(json={"connected": True}))
+    page.route(re.compile(r"/strava/activities$"), lambda route: route.fulfill(json={"activities": []}))
+    page.route(re.compile(r"/strava/activity\?"), lambda route: route.fulfill(json=sample_route))
+    page.on("dialog", lambda dialog: dialog.accept("12345"))
+
+    page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(300)
+
+    page.click(".strava-button")
+    page.wait_for_timeout(200)
+    page.click(".strava-paste-link")
+    page.wait_for_timeout(500)
 
     page.evaluate("map.setZoom(map.getZoom(), {animate: false})")
     page.wait_for_timeout(500)
     page.mouse.move(640, 400)
 
-    # The GPX overlay is an SVG path. If it's left to Leaflet's default
+    # The route overlay is an SVG path. If it's left to Leaflet's default
     # zoom-preview behavior, the whole <svg> gets a CSS scale() transform
     # while zooming (only reset once the gesture settles), which visually
     # stretches the stroke into a fat, blurry line. Our smooth-zoom handler
@@ -167,18 +180,17 @@ def test_gpx_line_is_reprojected_every_frame_instead_of_css_stretched(page):
                 scales.append(float(match.group(1)))
         page.wait_for_timeout(30)
 
-    assert scales, "expected to find the GPX overlay's <svg> transform during the zoom burst"
+    assert scales, "expected to find the route overlay's <svg> transform during the zoom burst"
     non_identity = [s for s in scales if abs(s - 1) > 0.01]
     assert not non_identity, (
-        f"expected the GPX overlay's svg transform to stay at scale 1 (redrawn every frame at "
+        f"expected the route overlay's svg transform to stay at scale 1 (redrawn every frame at "
         f"the true zoom) instead of being CSS-stretched, but saw scales: {scales}"
     )
 
 
 def test_tiles_dont_flash_grey_when_a_zoom_gesture_comes_to_rest(page):
-    with page.expect_response(re.compile(r"/route\.geojson$")):
-        page.goto(f"{BASE_URL}/")
-    page.wait_for_timeout(1000)
+    page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(300)
 
     page.evaluate("map.setZoom(10, {animate: false})")
     page.wait_for_timeout(500)

@@ -1,8 +1,6 @@
-import json
 import os
 import secrets
 
-import gpxpy
 import requests
 from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, session
 from requests.auth import HTTPBasicAuth
@@ -11,7 +9,6 @@ import strava_client
 from lantmateriet_tiles import get_tile_url
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-GPX_PATH = os.path.join(BASE_DIR, "Helags__Lunndörren.gpx")
 TILE_CACHE_DIR = os.path.join(BASE_DIR, ".tile_cache", "proxy")
 SECRET_KEY_PATH = os.path.join(BASE_DIR, ".flask_secret_key")
 
@@ -41,26 +38,6 @@ tile_url_template = get_tile_url(username, password)
 print(f"Resolved tile URL template: {tile_url_template}")
 
 
-def _route_geojson():
-    with open(GPX_PATH, "r") as gpx_file:
-        gpx = gpxpy.parse(gpx_file)
-
-    coords = []
-    for track in gpx.tracks:
-        for segment in track.segments:
-            for point in segment.points:
-                coords.append([point.longitude, point.latitude])
-
-    return {
-        "type": "Feature",
-        "properties": {},
-        "geometry": {"type": "LineString", "coordinates": coords},
-    }
-
-
-route_geojson = _route_geojson()
-
-
 @app.route("/")
 def index():
     return send_from_directory(app.static_folder, "index.html")
@@ -82,11 +59,6 @@ def tile(z, x, y):
         f.write(resp.content)
 
     return Response(resp.content, mimetype="image/png", headers={"Cache-Control": "max-age=86400"})
-
-
-@app.route("/route.geojson")
-def route():
-    return Response(json.dumps(route_geojson), mimetype="application/json")
 
 
 @app.route("/strava/connect")

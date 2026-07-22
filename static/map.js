@@ -10,21 +10,69 @@ const BASE_SENSITIVITY = 0.005;
 // would give a slow scroll.
 const ACCEL_GAIN = 1.6;
 
-// Set once the GPX overlay has loaded (see the fetch() below), so the smooth
-// zoom handler can re-project it every frame instead of leaving it to
-// Leaflet's CSS-transform preview.
-let gpxLayer = null;
-let gpxRenderer = null;
-
-// Every vector layer that needs the same per-frame re-projection during a
-// smooth zoom gesture (see the 'zoom' handler below). GPX and Strava layers
+// Every vector layer that needs per-frame re-projection during a smooth zoom
+// gesture (see the 'zoom' handler registered by trackZoomSyncedLayer below)
+// instead of being left to Leaflet's CSS-transform preview. All such layers
 // share Leaflet's single default SVG renderer per pane, so resyncing that
-// renderer's transform (via gpxRenderer) fixes the container for all of
-// them -- but each layer's own points still need re-projecting individually,
-// so every layer drawn on top of the GPX track must be tracked here too or
-// it'll keep rendering at its stale (pre-gesture) projection until the
-// gesture ends.
+// renderer's transform fixes the container for all of them -- but each
+// layer's own points still need re-projecting individually, so every one
+// must be tracked here too or it'll keep rendering at its stale
+// (pre-gesture) projection until the gesture ends.
 const zoomSyncedLayers = new Set();
+
+// Set from whichever vector layer is added to the map first (see
+// trackZoomSyncedLayer), so the smooth zoom handler can resync it every
+// frame -- see the 'zoom' handler for why.
+let sharedRenderer = null;
+let zoomResyncRegistered = false;
+
+// Registers a layer for per-frame re-projection during a smooth zoom gesture,
+// and -- on the very first call -- captures the shared SVG renderer and wires
+// up the resync handler that keeps its transform pinned at scale 1.
+//
+// The handler must be registered right after this first layer's addTo() call
+// so it runs after (and so undoes) the renderer's own 'zoom' listener, which
+// addTo() just registered -- Leaflet fires listeners in registration order.
+// Doing this lazily on first use (rather than unconditionally at startup)
+// means it works whether the first vector layer on the map is a Strava
+// activity or anything else, without depending on one being loaded by default.
+function trackZoomSyncedLayer(layer) {
+  zoomSyncedLayers.add(layer);
+  if (zoomResyncRegistered) return;
+
+  layer.eachLayer((l) => {
+    if (l._renderer) sharedRenderer = l._renderer;
+  });
+
+  // 'zoom' fires per-frame not just from our own wheel handler but from any
+  // Leaflet zoom driver that calls map._move with {pinch: true}, notably the
+  // *built-in* touch-pinch handler -- so hooking the fix to the event itself
+  // covers pinch zoom too. Unlike tiles, redrawing a vector path is pure CPU
+  // (re-project a few hundred points, no network), so it's cheap enough to
+  // do every frame. (Dense layers -- e.g. a Strava activity recorded at 1Hz
+  // -- are decimated server-side before they ever reach here, see
+  // strava_client._simplify, so this stays cheap even for hour-long tracks.)
+  map.on('zoom', () => {
+    // Resync the renderer's own zoom/center reference to *now*, so its
+    // container transform collapses back to scale 1 -- otherwise it'd keep
+    // applying a leftover CSS scale on top of paths we've just re-projected
+    // at the true current zoom, doubling the distortion instead of removing
+    // it. All vector layers share this one renderer (Leaflet's default
+    // per-pane SVG renderer), so resyncing it once here covers every layer
+    // in zoomSyncedLayers.
+    sharedRenderer._update();
+    sharedRenderer._updateTransform(sharedRenderer._center, sharedRenderer._zoom);
+
+    zoomSyncedLayers.forEach((l) => {
+      l.eachLayer((sub) => {
+        if (sub._project) sub._project();
+        if (sub._update) sub._update();
+      });
+    });
+  });
+
+  zoomResyncRegistered = true;
+}
 
 const map = L.map('map', {
   minZoom: MIN_ZOOM,
@@ -62,7 +110,7 @@ function drawStravaRoute(geojson) {
     map.removeLayer(stravaLayer);
   }
   stravaLayer = L.geoJSON(geojson, { style: { color: '#FC4C02', weight: 3 } }).addTo(map);
-  zoomSyncedLayers.add(stravaLayer);
+  trackZoomSyncedLayer(stravaLayer);
   map.fitBounds(stravaLayer.getBounds());
 }
 
@@ -293,7 +341,7 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
       // The gesture is at rest: fire the same completion events Leaflet
       // itself fires at the end of a move ('moveend', plus 'zoomend' if the
       // zoom actually changed) so GridLayer fills in any edge tiles the
-      // per-frame preview skipped and the GPX renderer resyncs -- WITHOUT
+      // per-frame preview skipped and the shared vector renderer resyncs -- WITHOUT
       // going through Map#_resetView. _resetView fires 'viewprereset' first,
       // which GridLayer handles via _invalidateAll: it deletes every zoom
       // level and every tile outright, forcing a full reload from scratch.
@@ -333,49 +381,3 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
 
 map.addHandler('smoothWheelZoom', L.Map.SmoothWheelZoom);
 map.smoothWheelZoom.enable();
-
-fetch('/route.geojson')
-  .then((r) => r.json())
-  .then((geojson) => {
-    gpxLayer = L.geoJSON(geojson, { style: { color: 'red', weight: 3 } }).addTo(map);
-    gpxLayer.eachLayer((l) => {
-      gpxRenderer = l._renderer;
-    });
-    zoomSyncedLayers.add(gpxLayer);
-    map.fitBounds(gpxLayer.getBounds());
-
-    // The GPX polyline's SVG renderer reacts to the map's 'zoom' event by
-    // CSS-scaling its whole <svg> container (see Leaflet's Renderer._onZoom)
-    // -- that's what stretches the stroke into a fat, blurry line while
-    // zooming. 'zoom' fires per-frame not just from our own wheel handler
-    // above but from any Leaflet zoom driver that calls map._move with
-    // {pinch: true}, notably the *built-in* touch-pinch handler -- so
-    // hooking the fix to the event itself, rather than only calling it from
-    // the wheel handler's _step(), covers pinch zoom too. This listener must
-    // be registered after addTo() above so it runs after (and so undoes)
-    // the renderer's own 'zoom' listener, which addTo() just registered --
-    // Leaflet fires listeners in registration order. Unlike tiles, redrawing
-    // a vector path is pure CPU (re-project a few hundred points, no
-    // network), so it's cheap enough to do every frame and keep it crisp
-    // throughout. (Dense layers -- e.g. a Strava activity recorded at 1Hz --
-    // are decimated server-side before they ever reach here, see
-    // strava_client._simplify, so this stays cheap even for hour-long tracks.)
-    map.on('zoom', () => {
-      // Resync the renderer's own zoom/center reference to *now*, so its
-      // container transform collapses back to scale 1 -- otherwise it'd
-      // keep applying a leftover CSS scale on top of paths we've just
-      // re-projected at the true current zoom, doubling the distortion
-      // instead of removing it. All vector layers share this one renderer
-      // (Leaflet's default per-pane SVG renderer), so resyncing it once
-      // here covers every layer in zoomSyncedLayers.
-      gpxRenderer._update();
-      gpxRenderer._updateTransform(gpxRenderer._center, gpxRenderer._zoom);
-
-      zoomSyncedLayers.forEach((layer) => {
-        layer.eachLayer((l) => {
-          if (l._project) l._project();
-          if (l._update) l._update();
-        });
-      });
-    });
-  });
