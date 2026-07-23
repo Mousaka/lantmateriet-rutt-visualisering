@@ -1,5 +1,6 @@
 import os
 import secrets
+from datetime import datetime, timezone
 
 import requests
 from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, session
@@ -127,6 +128,37 @@ def strava_activities():
 
     try:
         activities = strava_client.fetch_recent_activities(athlete_id, count=10)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    return jsonify({"activities": activities})
+
+
+@app.route("/strava/activities_in_area")
+def strava_activities_in_area():
+    athlete_id = session.get("strava_athlete_id")
+    if not strava_client.is_connected(athlete_id):
+        return jsonify({"error": "Connect to Strava first"}), 400
+
+    try:
+        # UTC-based window [date, date+1 month) -- no per-activity timezone
+        # correction, consistent with Strava's own before/after params which
+        # filter against each activity's UTC start_date.
+        selected_date = datetime.strptime(request.args["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        after_epoch = int(selected_date.timestamp())
+        before_epoch = int(strava_client.add_months(selected_date, 1).timestamp())
+
+        sw_lat = float(request.args["sw_lat"])
+        sw_lng = float(request.args["sw_lng"])
+        ne_lat = float(request.args["ne_lat"])
+        ne_lng = float(request.args["ne_lng"])
+    except (KeyError, ValueError):
+        return jsonify({"error": "Missing or invalid date/bounds parameters"}), 400
+
+    try:
+        activities = strava_client.fetch_activities_in_area(
+            athlete_id, after_epoch, before_epoch, sw_lat, sw_lng, ne_lat, ne_lng
+        )
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
 

@@ -114,6 +114,12 @@ let selectedActivities = new Map();
 let activitiesCache = null; // fetched once per page load; null = not yet fetched, or last fetch failed
 let panelExpanded = false;
 
+// IDs returned by the most recent "Area activities" search, so its "Clear"
+// button can undo exactly that search's matches without touching anything
+// selected some other way (top-10 list, paste-URL).
+let lastAreaMatchIds = [];
+let areaPanelExpanded = false;
+
 const STRAVA_COLOR = '#FC4C02';
 const STRAVA_HOVER_COLOR = '#FF8A3D';
 const STRAVA_LINE_WEIGHT = 3;
@@ -173,6 +179,20 @@ function formatDuration(totalSeconds) {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
+// Adds (or subtracts) whole calendar months to a Date, clamping the day if
+// the target month is shorter (e.g. Mar 31 - 1 month -> Feb 28/29) rather
+// than overflowing into the following month -- mirrors strava_client.add_months
+// so the date input's default lines up with what the backend actually
+// searches. Works in UTC throughout, consistent with toISOString()-based
+// date values elsewhere in this file.
+function addMonthsClamped(date, months) {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + months;
+  const day = date.getUTCDate();
+  const daysInTargetMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month, Math.min(day, daysInTargetMonth)));
+}
+
 function escapeHtml(str) {
   const div = document.createElement('div');
   div.textContent = str == null ? '' : str;
@@ -202,16 +222,31 @@ let stravaPanelEl = null;
 let stravaStatusEl = null;
 let stravaListEl = null;
 
+let areaButtonEl = null;
+let areaPanelEl = null;
+let areaFindButtonEl = null;
+let areaClearButtonEl = null;
+let areaDateInputEl = null;
+let areaStatusEl = null;
+
 // Refits the view to the union of every currently-shown route, so adding
 // another day's activity zooms out (and re-centers) to keep the whole
 // multi-day adventure in frame instead of just the most recently added leg.
 function fitToSelectedRoutes() {
   const bounds = L.latLngBounds([]);
   selectedActivities.forEach((layer) => bounds.extend(layer.getBounds()));
-  if (bounds.isValid()) map.fitBounds(bounds);
+  // A little padding so the outermost routes aren't flush against the edge
+  // of the viewport.
+  if (bounds.isValid()) map.fitBounds(bounds, { padding: [30, 30] });
 }
 
-function addStravaRoute(activityId, geojson) {
+// fit=false lets a batch of additions (e.g. an area search matching several
+// activities) skip the auto-fit on every single one -- each call's animated
+// fitBounds would otherwise interrupt the previous one's, since they all fire
+// back-to-back as each activity's fetch resolves, settling on whichever
+// route happened to load last instead of the union of all of them. The
+// caller does one fitToSelectedRoutes() itself once the whole batch is in.
+function addStravaRoute(activityId, geojson, { fit = true } = {}) {
   const latlngs = geojson.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
 
   // Sits underneath the visible line as a border, so it only peeks out
@@ -257,7 +292,7 @@ function addStravaRoute(activityId, geojson) {
   const layer = L.featureGroup([selectedOutline, visibleLine, hitLine]).addTo(map);
   trackZoomSyncedLayer(layer);
   selectedActivities.set(String(activityId), layer);
-  fitToSelectedRoutes();
+  if (fit) fitToSelectedRoutes();
 }
 
 function removeStravaRoute(activityId) {
@@ -279,7 +314,23 @@ function refreshActivityListSelection() {
   if (activitiesCache !== null) renderActivityList(activitiesCache);
 }
 
-async function fetchAndAddRoute(input) {
+// ISO start_date_local strings sort correctly as plain strings, so no date
+// parsing is needed here.
+function sortActivitiesByDateDesc(activities) {
+  return [...activities].sort((a, b) => (b.start_date_local || '').localeCompare(a.start_date_local || ''));
+}
+
+// Folds newly-found activities into the cached list (deduping by id, an area
+// search can rediscover one already in the top-10 list) and re-sorts by date
+// so area-search matches take their proper place among the top-10 instead of
+// just being appended.
+function mergeIntoActivitiesCache(newActivities) {
+  const byId = new Map((activitiesCache || []).map((a) => [String(a.id), a]));
+  newActivities.forEach((a) => byId.set(String(a.id), a));
+  activitiesCache = sortActivitiesByDateDesc([...byId.values()]);
+}
+
+async function fetchAndAddRoute(input, { fit = true } = {}) {
   const resp = await fetch(`/strava/activity?input=${encodeURIComponent(input)}`);
   const body = await resp.json();
   if (!resp.ok) {
@@ -290,7 +341,7 @@ async function fetchAndAddRoute(input) {
   const activityId = body.properties.id;
   if (selectedActivities.has(String(activityId))) return; // already shown
 
-  addStravaRoute(activityId, body);
+  addStravaRoute(activityId, body, { fit });
   refreshActivityListSelection();
 }
 
@@ -362,11 +413,100 @@ const StravaControl = L.Control.extend({
     stravaStatusEl = status;
     stravaListEl = list;
 
+    // "Area activities" -- a second, independent entry point below the main
+    // Strava button/panel: finds activities beyond the last 10 by testing
+    // whether their route passes through the map's current viewport, for a
+    // rolling one-month window starting from a chosen date. Matches feed into
+    // the same selectedActivities/activitiesCache machinery as the top-10
+    // list, so they show up (checked) in that same list and can be
+    // deselected the same way.
+    const areaButton = L.DomUtil.create('button', 'strava-area-button', container);
+    areaButton.textContent = 'Area activities';
+    areaButton.style.marginTop = '4px';
+    areaButton.style.background = STRAVA_COLOR;
+    areaButton.style.color = '#fff';
+    areaButton.style.border = 'none';
+    areaButton.style.borderRadius = '4px';
+    areaButton.style.padding = '6px 10px';
+    areaButton.style.fontFamily = 'sans-serif';
+    areaButton.style.fontSize = '13px';
+    areaButton.style.cursor = 'pointer';
+    areaButton.style.boxShadow = '0 1px 4px rgba(0,0,0,0.4)';
+
+    const areaPanel = L.DomUtil.create('div', 'strava-area-panel', container);
+    areaPanel.style.display = 'none';
+    areaPanel.style.marginTop = '4px';
+    areaPanel.style.width = '220px';
+    areaPanel.style.background = '#fff';
+    areaPanel.style.borderRadius = '4px';
+    areaPanel.style.boxShadow = '0 1px 4px rgba(0,0,0,0.4)';
+    areaPanel.style.fontFamily = 'sans-serif';
+    areaPanel.style.fontSize = '12px';
+    areaPanel.style.padding = '6px 8px';
+
+    const areaDescription = L.DomUtil.create('div', '', areaPanel);
+    areaDescription.textContent = 'Finds your activities that pass through the area '
+      + 'currently shown on the map, from the selected date through one month '
+      + 'later (including the selected date).';
+    areaDescription.style.color = '#666';
+    areaDescription.style.marginBottom = '6px';
+
+    const areaDateInput = L.DomUtil.create('input', 'strava-area-date', areaPanel);
+    areaDateInput.type = 'date';
+    areaDateInput.value = addMonthsClamped(new Date(), -1).toISOString().slice(0, 10);
+    areaDateInput.style.width = '100%';
+    areaDateInput.style.boxSizing = 'border-box';
+    areaDateInput.style.marginBottom = '6px';
+    areaDateInput.style.fontFamily = 'sans-serif';
+    areaDateInput.style.fontSize = '12px';
+
+    const areaButtonRow = L.DomUtil.create('div', '', areaPanel);
+    areaButtonRow.style.display = 'flex';
+    areaButtonRow.style.gap = '6px';
+
+    const areaFindButton = L.DomUtil.create('button', '', areaButtonRow);
+    areaFindButton.textContent = 'Find activities';
+    areaFindButton.style.flex = '1';
+    areaFindButton.style.background = STRAVA_COLOR;
+    areaFindButton.style.color = '#fff';
+    areaFindButton.style.border = 'none';
+    areaFindButton.style.borderRadius = '4px';
+    areaFindButton.style.padding = '5px 8px';
+    areaFindButton.style.fontFamily = 'sans-serif';
+    areaFindButton.style.fontSize = '12px';
+    areaFindButton.style.cursor = 'pointer';
+
+    const areaClearButton = L.DomUtil.create('button', '', areaButtonRow);
+    areaClearButton.textContent = 'Clear';
+    areaClearButton.disabled = true;
+    areaClearButton.style.background = '#eee';
+    areaClearButton.style.color = '#888';
+    areaClearButton.style.border = 'none';
+    areaClearButton.style.borderRadius = '4px';
+    areaClearButton.style.padding = '5px 8px';
+    areaClearButton.style.fontFamily = 'sans-serif';
+    areaClearButton.style.fontSize = '12px';
+    areaClearButton.style.cursor = 'pointer';
+
+    const areaStatus = L.DomUtil.create('div', '', areaPanel);
+    areaStatus.style.color = '#666';
+    areaStatus.style.marginTop = '6px';
+
+    areaButtonEl = areaButton;
+    areaPanelEl = areaPanel;
+    areaFindButtonEl = areaFindButton;
+    areaClearButtonEl = areaClearButton;
+    areaDateInputEl = areaDateInput;
+    areaStatusEl = areaStatus;
+
     L.DomEvent.disableClickPropagation(container);
     // Without this, a wheel scroll over the (scrollable) panel bubbles up to
     // the map and zooms it instead of scrolling the activity list.
     L.DomEvent.disableScrollPropagation(panel);
     L.DomEvent.on(button, 'click', onStravaButtonToggle);
+    L.DomEvent.on(areaButton, 'click', onAreaButtonToggle);
+    L.DomEvent.on(areaFindButton, 'click', onAreaSearchClick);
+    L.DomEvent.on(areaClearButton, 'click', onAreaClearClick);
 
     return container;
   },
@@ -457,6 +597,69 @@ async function onPasteUrlClick() {
   const input = window.prompt('Paste a Strava activity URL or ID:');
   if (!input) return;
   await fetchAndAddRoute(input);
+}
+
+async function onAreaButtonToggle() {
+  const status = await fetch('/strava/status').then((r) => r.json());
+  if (!status.connected) {
+    window.location.href = '/strava/connect';
+    return;
+  }
+
+  areaPanelExpanded = !areaPanelExpanded;
+  areaPanelEl.style.display = areaPanelExpanded ? 'block' : 'none';
+}
+
+async function onAreaSearchClick() {
+  const bounds = map.getBounds();
+  const sw = bounds.getSouthWest();
+  const ne = bounds.getNorthEast();
+  const params = new URLSearchParams({
+    date: areaDateInputEl.value,
+    sw_lat: sw.lat,
+    sw_lng: sw.lng,
+    ne_lat: ne.lat,
+    ne_lng: ne.lng,
+  });
+
+  areaFindButtonEl.disabled = true;
+  areaClearButtonEl.disabled = true;
+  areaStatusEl.textContent = 'Searching…';
+
+  const resp = await fetch(`/strava/activities_in_area?${params}`);
+  const body = await resp.json();
+  if (!resp.ok) {
+    areaStatusEl.textContent = body.error || 'Failed to search this area.';
+    areaFindButtonEl.disabled = false;
+    areaClearButtonEl.disabled = lastAreaMatchIds.length === 0;
+    return;
+  }
+
+  const found = body.activities;
+  // fit:false on each -- fitting once at the end (below) covers the whole
+  // batch instead of racing an animated fitBounds per activity.
+  await Promise.all(
+    found.filter((a) => !selectedActivities.has(String(a.id))).map((a) => fetchAndAddRoute(a.id, { fit: false })),
+  );
+  fitToSelectedRoutes();
+
+  mergeIntoActivitiesCache(found);
+  renderActivityList(activitiesCache);
+
+  lastAreaMatchIds = found.map((a) => a.id);
+  areaStatusEl.textContent = found.length === 0
+    ? 'No activities found in this area for the selected range.'
+    : `Found ${found.length} activit${found.length === 1 ? 'y' : 'ies'} in this area.`;
+  areaFindButtonEl.disabled = false;
+  areaClearButtonEl.disabled = lastAreaMatchIds.length === 0;
+}
+
+function onAreaClearClick() {
+  lastAreaMatchIds.forEach((id) => removeStravaRoute(id));
+  refreshActivityListSelection();
+  lastAreaMatchIds = [];
+  areaClearButtonEl.disabled = true;
+  areaStatusEl.textContent = '';
 }
 
 // Smooth, velocity-sensitive wheel zoom.

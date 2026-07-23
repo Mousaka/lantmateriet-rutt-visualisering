@@ -1,3 +1,4 @@
+import calendar
 import json
 import math
 import os
@@ -77,6 +78,50 @@ def _simplify(coords, tolerance):
             stack.append((index, end))
 
     return [c for c, k in zip(coords, keep) if k]
+
+
+def _decode_polyline(encoded):
+    """Decode a Google encoded polyline (precision 5) into a list of (lat, lon)
+    points. Same format Strava uses for map.summary_polyline/map.polyline."""
+    points = []
+    lat = lon = 0
+    index = 0
+    length = len(encoded)
+
+    while index < length:
+        for coord_is_lat in (True, False):
+            shift = result = 0
+            while True:
+                byte = ord(encoded[index]) - 63
+                index += 1
+                result |= (byte & 0x1F) << shift
+                shift += 5
+                if byte < 0x20:
+                    break
+            delta = ~(result >> 1) if result & 1 else (result >> 1)
+            if coord_is_lat:
+                lat += delta
+            else:
+                lon += delta
+        points.append((lat / 1e5, lon / 1e5))
+
+    return points
+
+
+def _polyline_intersects_bounds(points, sw_lat, sw_lng, ne_lat, ne_lng):
+    """True if any decoded (lat, lon) point falls within the given box."""
+    return any(sw_lat <= lat <= ne_lat and sw_lng <= lon <= ne_lng for lat, lon in points)
+
+
+def add_months(dt, months):
+    """Add whole calendar months to dt, clamping the day if the target month
+    is shorter (e.g. Jan 31 + 1 month -> Feb 28/29) rather than overflowing
+    into the following month."""
+    month_index = dt.month - 1 + months
+    year = dt.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(dt.day, calendar.monthrange(year, month)[1])
+    return dt.replace(year=year, month=month, day=day)
 
 
 def _load_all_tokens():
@@ -238,6 +283,66 @@ def fetch_recent_activities(athlete_id, count=10):
             "name": a["name"],
             "type": a.get("sport_type") or a.get("type"),
             "distance_km": round(a.get("distance", 0) / 1000, 1),
+            "start_date_local": a.get("start_date_local"),
         }
         for a in activities
     ]
+
+
+# Safety backstop against a runaway pagination loop for very active athletes --
+# not expected to matter for the 30-day windows the area search uses in
+# practice.
+AREA_SEARCH_PER_PAGE = 200
+AREA_SEARCH_MAX_PAGES = 5
+
+
+def fetch_activities_in_area(athlete_id, after_epoch, before_epoch, sw_lat, sw_lng, ne_lat, ne_lng):
+    """Return summary dicts (same shape as fetch_recent_activities) for every
+    activity between after_epoch and before_epoch whose summary_polyline
+    passes through the given box, newest first.
+
+    Strava's activity list has no geographic filter, so this fetches every
+    activity in the date window (which Strava *does* filter server-side) and
+    tests each one's already-simplified summary_polyline client-side -- an
+    activity with no polyline at all (e.g. a manual or indoor entry) has
+    nothing to test against and is simply excluded.
+    """
+    matches = []
+
+    for page in range(1, AREA_SEARCH_MAX_PAGES + 1):
+        resp = _authorized_get(athlete_id, "/athlete/activities", {
+            "after": after_epoch,
+            "before": before_epoch,
+            "per_page": AREA_SEARCH_PER_PAGE,
+            "page": page,
+        })
+
+        if resp.status_code == 429:
+            raise ValueError("Strava rate limit reached -- please wait a few minutes and try again")
+        resp.raise_for_status()
+
+        activities = resp.json()
+        if not activities:
+            break
+
+        for a in activities:
+            encoded = (a.get("map") or {}).get("summary_polyline")
+            if not encoded:
+                continue
+            points = _decode_polyline(encoded)
+            if not _polyline_intersects_bounds(points, sw_lat, sw_lng, ne_lat, ne_lng):
+                continue
+
+            matches.append({
+                "id": a["id"],
+                "name": a["name"],
+                "type": a.get("sport_type") or a.get("type"),
+                "distance_km": round(a.get("distance", 0) / 1000, 1),
+                "start_date_local": a.get("start_date_local"),
+            })
+
+        if len(activities) < AREA_SEARCH_PER_PAGE:
+            break
+
+    matches.sort(key=lambda m: m["start_date_local"] or "", reverse=True)
+    return matches
