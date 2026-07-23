@@ -299,10 +299,16 @@ const StravaControl = L.Control.extend({
 
   onAdd() {
     const container = L.DomUtil.create('div', 'strava-control');
+    // Leaflet floats top-right controls (float: right), so this container
+    // shrink-wraps to its widest child. Once the panel (220px) appears, a
+    // block-level button would stretch to match and drift left with it --
+    // flex + align-items keeps the button pinned to the right edge instead.
+    container.style.display = 'flex';
+    container.style.flexDirection = 'column';
+    container.style.alignItems = 'flex-end';
 
     const button = L.DomUtil.create('button', 'strava-button', container);
     button.textContent = 'Strava';
-    button.style.display = 'block';
     button.style.background = '#FC4C02';
     button.style.color = '#fff';
     button.style.border = 'none';
