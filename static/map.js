@@ -88,7 +88,7 @@ const map = L.map('map', {
   // bigger padding here (a fraction of viewport size, per side) pre-renders
   // well past what's in view so ordinary panning stays inside the buffer.
   renderer: L.svg({ padding: 2 }),
-}).setView([63.0, 12.5], 10); // rough default center over the Helags area
+}).setView([62.5, 15.0], 5); // default view covering all of Sweden
 
 L.tileLayer('/tiles/{z}/{x}/{y}.png', {
   minZoom: MIN_ZOOM,
