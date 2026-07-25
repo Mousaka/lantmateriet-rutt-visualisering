@@ -25,9 +25,8 @@ def test_deep_zoom_still_zooms_but_requests_no_tiles_past_native_max(page):
     page.goto(f"{BASE_URL}/")
     page.wait_for_timeout(500)  # let the initial tile requests settle
 
-    # Zoom in well past MAX_NATIVE_ZOOM. `map` is the top-level const from
-    # map.js, reachable here since it's a classic (non-module) script sharing
-    # the page's global lexical scope.
+    # Zoom well past MAX_NATIVE_ZOOM. `map` is reachable here since map.js is
+    # a classic (non-module) script sharing the page's global scope.
     page.evaluate("map.setZoom(18)")
     page.wait_for_timeout(3000)
 
@@ -103,12 +102,10 @@ def test_tiles_stay_visible_while_zooming_instead_of_flashing_grey(page):
     page.wait_for_timeout(500)
     page.mouse.move(640, 400)
 
-    # Drive a sustained zoom-in burst and sample, each frame, what fraction of
-    # currently-attached tile <img> elements are marked loaded (visible) vs.
-    # not. Already-displayed tiles must never be pulled out from under the
-    # user mid-zoom -- only genuinely new tiles (freshly requested because a
-    # new integer zoom level was just crossed) should ever be unloaded, and
-    # only briefly while the network request is in flight.
+    # Sample, each frame, what fraction of attached tiles are loaded.
+    # Already-displayed tiles must never be pulled out from under the user
+    # mid-zoom -- only genuinely new tiles (a new integer zoom level crossed)
+    # should unload, and only briefly while in flight.
     worst_ratio = 1.0
     for _ in range(30):
         page.mouse.wheel(0, -120)
@@ -133,10 +130,9 @@ def test_tiles_stay_visible_while_zooming_instead_of_flashing_grey(page):
 
 
 def test_route_line_is_reprojected_every_frame_instead_of_css_stretched(page):
-    # There's no route on the map by default any more, so drive one on via
-    # the same "paste a URL" flow the app exposes -- the reprojection
-    # behavior under test applies to any vector layer drawn over the tiles
-    # (Strava or otherwise), not something GPX-specific.
+    # No route is on the map by default, so drive one on via the "paste a
+    # URL" flow -- the reprojection behavior under test applies to any vector
+    # layer, not something GPX-specific.
     sample_route = {
         "type": "Feature",
         "properties": {},
@@ -162,12 +158,10 @@ def test_route_line_is_reprojected_every_frame_instead_of_css_stretched(page):
     page.wait_for_timeout(500)
     page.mouse.move(640, 400)
 
-    # The route overlay is an SVG path. If it's left to Leaflet's default
-    # zoom-preview behavior, the whole <svg> gets a CSS scale() transform
-    # while zooming (only reset once the gesture settles), which visually
-    # stretches the stroke into a fat, blurry line. Our smooth-zoom handler
-    # re-projects the path's actual geometry every frame instead, which
-    # should keep the overlay's transform pinned at scale 1 throughout.
+    # Left to Leaflet's default zoom preview, the route's <svg> gets a CSS
+    # scale() transform while zooming, stretching the stroke into a fat, blurry
+    # line. Our smooth-zoom handler re-projects the geometry every frame
+    # instead, keeping the transform pinned at scale 1 throughout.
     scales = []
     for _ in range(15):
         page.mouse.wheel(0, -120)
@@ -196,12 +190,10 @@ def test_tiles_dont_flash_grey_when_a_zoom_gesture_comes_to_rest(page):
     page.wait_for_timeout(500)
     page.mouse.move(640, 400)
 
-    # Drive a short zoom burst, then stop and sample densely across the
-    # settle window (past the handler's 200ms end-of-gesture debounce). A
-    # full view reset at settle time would tear down every currently-loaded
-    # tile and level before rebuilding them from scratch, which briefly
-    # collapses the number of attached tiles to near zero -- a grey flash --
-    # even though nothing actually needed reloading.
+    # Drive a short zoom burst, then sample densely across the settle window
+    # (past the handler's 200ms end-of-gesture debounce). A full view reset at
+    # settle time would tear down and rebuild every tile from scratch -- a
+    # grey flash -- even though nothing needed reloading.
     for _ in range(10):
         page.mouse.wheel(0, -120)
         page.wait_for_timeout(30)

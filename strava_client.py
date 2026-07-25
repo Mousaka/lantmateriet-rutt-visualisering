@@ -18,21 +18,17 @@ CLIENT_SECRET = os.environ.get("STRAVA_CLIENT_SECRET")
 
 ACTIVITY_ID_RE = re.compile(r"(\d+)/?$")
 
-# Strava's latlng stream is recorded at up to 1Hz, so an hour-long activity
-# can carry tens of thousands of points -- an order of magnitude more than
-# the (already GPS-recorded) base GPX track. The map re-projects every point
-# of every rendered layer on each animation frame of a zoom gesture, so
-# leaving a stream at full density is what made zooming noticeably laggy
-# once a Strava route was on screen. Simplifying here trims that down before
-# it ever reaches the browser, well below what's visually distinguishable at
-# the zoom levels the map renders (Lantmäteriet topowebb tops out at z15).
+# Strava's latlng stream is recorded at up to 1Hz, tens of thousands of points
+# for an hour-long activity -- re-projecting all of them every zoom frame is
+# what made zooming laggy once a route was on screen. Simplify before it
+# reaches the browser, well below what's visible at the map's max zoom (z15).
 SIMPLIFY_TOLERANCE_DEGREES = 0.00002  # ~2m at Swedish latitudes
 
 
 def _perpendicular_distance(point, start, end, lon_scale):
     # Longitude degrees cover less ground than latitude degrees away from the
-    # equator, so scale by cos(latitude) -- otherwise tolerance would mean a
-    # different physical distance depending on which way the track runs.
+    # equator, so scale by cos(latitude) -- otherwise tolerance would vary
+    # with the track's direction.
     px, py = point[0] * lon_scale, point[1]
     sx, sy = start[0] * lon_scale, start[1]
     ex, ey = end[0] * lon_scale, end[1]
@@ -243,18 +239,16 @@ def fetch_activity_route(athlete_id, activity_id):
     coords = [[lon, lat] for lat, lon in latlng]
     coords = _simplify(coords, SIMPLIFY_TOLERANCE_DEGREES)
 
-    # A second call for the activity's own detail fields (name/date/distance/
-    # duration/elevation) -- the streams endpoint above only carries the raw
-    # latlng samples, not any of the summary info the frontend's popup shows.
+    # The streams endpoint only carries raw latlng samples, so fetch the
+    # activity's summary fields (name/date/distance/etc.) separately.
     details = _authorized_get(athlete_id, f"/activities/{activity_id}").json()
 
     return {
         "type": "Feature",
         "properties": {
-            # The frontend needs this to key a route by activity ID (e.g. to
-            # tell which of several simultaneously-shown routes to remove),
-            # since the input that was fetched with can be a bare ID or a
-            # full URL.
+            # Lets the frontend key a route by activity id (e.g. to tell which
+            # of several shown routes to remove), regardless of whether the
+            # input was a bare id or a full URL.
             "id": int(activity_id),
             "name": details.get("name"),
             "type": details.get("sport_type") or details.get("type"),
@@ -302,10 +296,9 @@ def fetch_activities_in_area(athlete_id, after_epoch, before_epoch, sw_lat, sw_l
     passes through the given box, newest first.
 
     Strava's activity list has no geographic filter, so this fetches every
-    activity in the date window (which Strava *does* filter server-side) and
-    tests each one's already-simplified summary_polyline client-side -- an
-    activity with no polyline at all (e.g. a manual or indoor entry) has
-    nothing to test against and is simply excluded.
+    activity in the date window and tests each one's summary_polyline
+    client-side; activities with no polyline (e.g. manual/indoor entries) are
+    excluded.
     """
     matches = []
 

@@ -27,8 +27,8 @@ def _get_or_create_secret_key():
     return key
 
 
-# Signs the session cookie that ties a browser to its own Strava athlete ID --
-# each visitor connects (and can only fetch) their own activities.
+# Signs the session cookie tying a browser to its own Strava athlete ID, so
+# each visitor can only fetch their own activities.
 app.secret_key = _get_or_create_secret_key()
 
 username = os.environ["LANTMATERIET_USERNAME"]
@@ -141,9 +141,8 @@ def strava_activities_in_area():
         return jsonify({"error": "Connect to Strava first"}), 400
 
     try:
-        # UTC-based window [date, date+1 month) -- no per-activity timezone
-        # correction, consistent with Strava's own before/after params which
-        # filter against each activity's UTC start_date.
+        # UTC window [date, date+1 month) -- matches Strava's own before/after
+        # params, which filter against each activity's UTC start_date.
         selected_date = datetime.strptime(request.args["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
         after_epoch = int(selected_date.timestamp())
         before_epoch = int(strava_client.add_months(selected_date, 1).timestamp())
@@ -166,10 +165,8 @@ def strava_activities_in_area():
 
 
 if __name__ == "__main__":
-    # host="::" so the port is reachable via sandbox port publishing over both
-    # IPv4 and IPv6 (Linux dual-stack sockets accept IPv4 traffic on a "::"
-    # listener too) -- host clients resolving "localhost" to ::1 first (Happy
-    # Eyeballs) would otherwise get a connection reset with an IPv4-only bind.
-    # debug=False since this may be exposed outside the sandbox and Werkzeug's
-    # debugger allows arbitrary code execution.
+    # host="::" so a "localhost"-resolving client trying ::1 first (Happy
+    # Eyeballs) doesn't get connection-reset -- Linux dual-stack sockets accept
+    # IPv4 on a "::" listener too. debug=False since this may be exposed
+    # outside the sandbox, and Werkzeug's debugger allows arbitrary code exec.
     app.run(host="::", port=5000, debug=False)

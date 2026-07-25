@@ -14,8 +14,7 @@ ZOOM = 15
 username = os.environ["LANTMATERIET_USERNAME"]
 password = os.environ["LANTMATERIET_PASSWORD"]
 
-# Persist fetched tiles across runs so re-rendering (e.g. after tweaking zoom
-# or output size) doesn't re-download tiles already on disk.
+# Persist tiles across runs so re-rendering doesn't re-download what's cached.
 ctx.set_cache_dir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".tile_cache"))
 
 # Inject Basic auth for all Lantmäteriet requests (avoids @-in-email URL encoding issues)
@@ -26,11 +25,9 @@ def _authed_get(url, **kwargs):
     return _original_get(url, **kwargs)
 requests.get = _authed_get
 
-# Resolve the correct tile URL from the WMTS capabilities
 lm_url = get_tile_url(username, password)
 print(f"Tile URL: {lm_url}")
 
-# 1. Läs in och tolka GPX-filen
 with open('Helags__Lunndörren.gpx', 'r') as gpx_file:
     gpx = gpxpy.parse(gpx_file)
 
@@ -42,14 +39,11 @@ for track in gpx.tracks:
 
 route_line = LineString(points)
 
-# 2. Skapa ett GeoDataFrame i Web Mercator (EPSG:3857)
 gdf = gpd.GeoDataFrame(index=[0], crs="EPSG:4326", geometry=[route_line])
 gdf = gdf.to_crs(epsg=3857)
 
-# 3. Compute bounding box with margins
 minx, miny, maxx, maxy = gdf.total_bounds
 
-# Add 20% margin on all sides
 horiz_margin = (maxx - minx) * 0.20
 vert_margin = (maxy - miny) * 0.20
 minx -= horiz_margin

@@ -1,51 +1,37 @@
 const MIN_ZOOM = 0;
 const MAX_ZOOM = 18;
 
-// Zoom change per unit of wheel delta (as reported by L.DomEvent.getWheelDelta)
-// for slow, steady scrolling. A quick swipe/flick multiplies this by an
-// acceleration factor derived from how fast the wheel/trackpad is moving.
+// Zoom change per unit of wheel delta for slow, steady scrolling; fast
+// flicks multiply this by an acceleration factor (see ACCEL_GAIN).
 const BASE_SENSITIVITY = 0.005;
-// How strongly wheel speed (delta px per ms) amplifies the zoom rate. Higher
-// means a fast flick zooms proportionally further past what its raw distance
-// would give a slow scroll.
+// How strongly wheel speed (delta px per ms) amplifies zoom rate.
 const ACCEL_GAIN = 1.6;
 
-// Trackpad pinch (and ctrl+wheel) is reported to the browser as a 'wheel'
-// event with ctrlKey set, but its deltaY is on a much smaller scale than a
-// same-feeling two-finger scroll -- browsers encode it as a rate of scale
-// change rather than a scroll distance. Left untouched, that tiny delta feeds
-// straight into BASE_SENSITIVITY/ACCEL_GAIN below and reads as both sluggish
-// and non-accelerating, even for a fast pinch. Scaling it up here (applied to
-// the same delta used for both the zoom step and the speed/acceleration calc)
-// brings pinch in line with scroll rather than needing a second tuned curve.
+// Trackpad pinch (and ctrl+wheel) reports as a 'wheel' event with ctrlKey
+// set, but its deltaY is on a much smaller scale than an equivalent
+// two-finger scroll -- browsers encode it as a rate of scale change, not
+// distance. Scale it up here so pinch feels as responsive as scroll under
+// the same constants.
 const PINCH_DELTA_MULTIPLIER = 8;
 
-// Every vector layer that needs per-frame re-projection during a smooth zoom
-// gesture (see the 'zoom' handler registered by trackZoomSyncedLayer below)
-// instead of being left to Leaflet's CSS-transform preview. All such layers
-// share Leaflet's single default SVG renderer per pane, so resyncing that
-// renderer's transform fixes the container for all of them -- but each
-// layer's own points still need re-projecting individually, so every one
-// must be tracked here too or it'll keep rendering at its stale
-// (pre-gesture) projection until the gesture ends.
+// Vector layers needing per-frame re-projection during a smooth zoom gesture
+// (see the 'zoom' handler in trackZoomSyncedLayer) instead of Leaflet's
+// CSS-transform preview.
 const zoomSyncedLayers = new Set();
 
-// Set from whichever vector layer is added to the map first (see
-// trackZoomSyncedLayer), so the smooth zoom handler can resync it every
-// frame -- see the 'zoom' handler for why.
+// Captured from the first vector layer added (see trackZoomSyncedLayer) so
+// the smooth zoom handler can resync it every frame.
 let sharedRenderer = null;
 let zoomResyncRegistered = false;
 
-// Registers a layer for per-frame re-projection during a smooth zoom gesture,
-// and -- on the very first call -- captures the shared SVG renderer and wires
-// up the resync handler that keeps its transform pinned at scale 1.
+// Registers a layer for per-frame re-projection during a smooth zoom, and on
+// first call wires up the resync handler that pins the shared SVG renderer's
+// transform at scale 1.
 //
-// The handler must be registered right after this first layer's addTo() call
-// so it runs after (and so undoes) the renderer's own 'zoom' listener, which
-// addTo() just registered -- Leaflet fires listeners in registration order.
-// Doing this lazily on first use (rather than unconditionally at startup)
-// means it works whether the first vector layer on the map is a Strava
-// activity or anything else, without depending on one being loaded by default.
+// Must register right after the first layer's addTo() so this listener runs
+// after (and undoes) the renderer's own 'zoom' listener -- Leaflet fires
+// listeners in registration order. Done lazily here so it works regardless of
+// which vector layer is added first.
 function trackZoomSyncedLayer(layer) {
   zoomSyncedLayers.add(layer);
   if (zoomResyncRegistered) return;
@@ -54,22 +40,16 @@ function trackZoomSyncedLayer(layer) {
     if (l._renderer) sharedRenderer = l._renderer;
   });
 
-  // 'zoom' fires per-frame not just from our own wheel handler but from any
-  // Leaflet zoom driver that calls map._move with {pinch: true}, notably the
-  // *built-in* touch-pinch handler -- so hooking the fix to the event itself
-  // covers pinch zoom too. Unlike tiles, redrawing a vector path is pure CPU
-  // (re-project a few hundred points, no network), so it's cheap enough to
-  // do every frame. (Dense layers -- e.g. a Strava activity recorded at 1Hz
-  // -- are decimated server-side before they ever reach here, see
-  // strava_client._simplify, so this stays cheap even for hour-long tracks.)
+  // 'zoom' fires per-frame from any zoom driver, including Leaflet's built-in
+  // touch-pinch handler, so hooking here covers pinch too. Redrawing a vector
+  // path is cheap (re-project a few hundred points, no network) -- dense
+  // layers like a 1Hz Strava stream are decimated server-side first (see
+  // strava_client._simplify).
   map.on('zoom', () => {
-    // Resync the renderer's own zoom/center reference to *now*, so its
-    // container transform collapses back to scale 1 -- otherwise it'd keep
-    // applying a leftover CSS scale on top of paths we've just re-projected
-    // at the true current zoom, doubling the distortion instead of removing
-    // it. All vector layers share this one renderer (Leaflet's default
-    // per-pane SVG renderer), so resyncing it once here covers every layer
-    // in zoomSyncedLayers.
+    // Resync the renderer's zoom/center to *now* so its container transform
+    // collapses to scale 1 -- otherwise a leftover CSS scale would double up
+    // with the paths we just re-projected at the true zoom. All vector layers
+    // share this one renderer, so resyncing it once covers all of them.
     sharedRenderer._update();
     sharedRenderer._updateTransform(sharedRenderer._center, sharedRenderer._zoom);
 
@@ -90,90 +70,66 @@ const map = L.map('map', {
   zoomSnap: 0, // allow fractional zoom so tiles can be CSS-scaled between integer levels
   zoomDelta: 1, // +/- buttons and keyboard zoom still step by a whole level
   scrollWheelZoom: false, // replaced by L.Map.SmoothWheelZoom below
-  // Leaflet's default SVG renderer only pre-renders vector paths (our GPX/
-  // Strava routes) within a padding of 10% of the viewport size beyond what's
-  // currently visible. Panning further than that buffer before the renderer's
-  // next 'moveend' redraw briefly clips the route -- it visibly vanishes at
-  // the pan's leading edge and pops back in once the redraw catches up. A
-  // bigger padding here (a fraction of viewport size, per side) pre-renders
-  // well past what's in view so ordinary panning stays inside the buffer.
+  // Leaflet's SVG renderer only pre-renders vector paths within ~10% of the
+  // viewport beyond what's visible, so panning past that buffer before the
+  // next redraw briefly clips the route. A bigger padding here pre-renders
+  // further out so ordinary panning stays inside the buffer.
   renderer: L.svg({ padding: 2 }),
 }).setView([62.5, 15.0], 5); // default view covering all of Sweden
 
 L.tileLayer('/tiles/{z}/{x}/{y}.png', {
   minZoom: MIN_ZOOM,
   maxZoom: MAX_ZOOM,
-  maxNativeZoom: 15, // Lantmäteriet's topowebb layer has no tiles past zoom 15;
-                      // Leaflet upscales the z=15 tiles instead of requesting z>15.
+  maxNativeZoom: 15, // no tiles past z15; Leaflet upscales them instead of requesting z>15.
   attribution: 'Lantmäteriet, CC0',
 }).addTo(map);
 
-// Strava button (top-right): connects the app to Strava if not connected yet,
-// otherwise expands a discreet list of the athlete's last 10 activities --
-// clicking one draws its route on the map alongside the GPX track, in
-// Strava's brand orange so the two are easy to tell apart. A "paste a URL
-// instead" link inside the panel keeps the original manual flow available
-// for activities outside the last 10 (e.g. someone else's, or older).
+// Strava button (top-right): connect to Strava, or (once connected) expand a
+// list of the last 10 activities -- click one to draw its route alongside the
+// GPX track. "Paste a URL instead" covers activities outside the last 10.
 //
-// Multiple activities can be shown at once (e.g. the days of a multi-day
-// trip) -- selectedActivities maps each shown activity's id (as a string,
-// since it's used as a Map key sourced from both JSON numbers and the paste
-// flow's free-text input) to its drawn layer, so a second click on an
-// already-selected item can find and remove just that one.
+// selectedActivities maps each shown activity's id (stringified, since ids
+// come from both JSON numbers and free-text paste input) to its drawn layer,
+// so multiple activities can be shown at once and a repeat click removes just
+// that one.
 let selectedActivities = new Map();
-let activitiesCache = null; // fetched once per page load; null = not yet fetched, or last fetch failed
+let activitiesCache = null; // null = not yet fetched, or last fetch failed
 let panelExpanded = false;
 
-// IDs returned by the most recent "Area activities" search, so its "Clear"
-// button can undo exactly that search's matches without touching anything
-// selected some other way (top-10 list, paste-URL).
+// IDs from the most recent "Area activities" search, so "Clear" undoes only
+// those matches, not anything selected another way.
 let lastAreaMatchIds = [];
 let areaPanelExpanded = false;
 
 const STRAVA_COLOR = '#FC4C02';
 const STRAVA_HOVER_COLOR = '#FF8A3D';
 const STRAVA_LINE_WEIGHT = 3;
-// Leaflet hit-tests the actual rendered stroke, so a route drawn at
-// STRAVA_LINE_WEIGHT alone is fiddly to click precisely. Each route is drawn
-// as two overlaid polylines: the visible one at STRAVA_LINE_WEIGHT, plus a
-// near-invisible one that does the actual hover/click handling, padded this
-// many px on *each* side of the visible line (a stroke's weight is centered
-// on the path, so the hit line's weight adds 2x this) -- see addStravaRoute.
+// Leaflet hit-tests the rendered stroke, so a route at STRAVA_LINE_WEIGHT
+// alone is hard to click precisely. Each route draws as two overlaid
+// polylines: the visible one, plus a near-invisible one padded this many px
+// per side that handles hover/click (see addStravaRoute).
 const STRAVA_CLICK_PADDING = 12;
 
-// A Leaflet popup stops its own wheel/touchstart events from ever reaching
-// the map (see DivOverlay._initLayout's disableScrollPropagation and
-// disableClickPropagation calls), so a scroll or pinch that happens to start
-// over the info box would otherwise do nothing instead of zooming the map --
-// surprising for a small info box with no scrollable content of its own.
-// stopPropagation only blocks the event from reaching *other* elements
-// (namely the map container, where our zoom handlers listen); it doesn't
-// stop other listeners bound to this same popup container, so forwarding the
-// event straight to the map's active zoom handler here still works even
-// though the event itself is stuck. The container is reused across
-// open/close cycles of the same popup, so a guard flag keeps this from
-// wiring the same container twice.
+// A Leaflet popup stops its own wheel/touchstart from reaching the map (see
+// DivOverlay._initLayout), so scrolling or pinching over a popup would do
+// nothing instead of zooming. Forward those events to the map's zoom handler
+// directly. Guarded so the same reused popup container isn't wired twice.
 map.on('popupopen', (e) => {
   const container = e.popup._container;
   if (container._zoomForwardBound) return;
   container._zoomForwardBound = true;
 
-  // Leaflet blocks wheel propagation specifically at the popup's inner
-  // content node, while it blocks touchstart at the outer container -- so
-  // wheel needs forwarding wired at both levels to cover the content area as
-  // well as the close button/tip/padding around it, but touchstart only
-  // needs the outer container.
+  // Leaflet blocks wheel at the popup's content node but touchstart at the
+  // outer container, so wheel needs wiring at both levels.
   const forwardWheel = (we) => map.smoothWheelZoom._onWheel(we);
   L.DomEvent.on(container, 'wheel', forwardWheel);
   L.DomEvent.on(e.popup._contentNode, 'wheel', forwardWheel);
   L.DomEvent.on(container, 'touchstart', (te) => map.touchZoom._onTouchStart(te));
 });
 
-// Renders start_date_local as a plain calendar date, sidestepping timezone
-// conversion entirely -- Strava's start_date_local is already the activity's
-// local time but (confusingly) suffixed like UTC, so parsing it as a full
-// Date and letting the browser convert timezones could shift it a day near
-// midnight. Building the Date from just the Y/M/D components avoids that.
+// start_date_local is local time but suffixed like UTC, so parsing it as a
+// full Date would let the browser shift it a day near midnight. Build the
+// Date from just the Y/M/D components to avoid that.
 function formatActivityDate(startDateLocal) {
   if (!startDateLocal) return 'Unknown date';
   const [year, month, day] = startDateLocal.split('T')[0].split('-').map(Number);
@@ -189,12 +145,10 @@ function formatDuration(totalSeconds) {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-// Adds (or subtracts) whole calendar months to a Date, clamping the day if
-// the target month is shorter (e.g. Mar 31 - 1 month -> Feb 28/29) rather
-// than overflowing into the following month -- mirrors strava_client.add_months
-// so the date input's default lines up with what the backend actually
-// searches. Works in UTC throughout, consistent with toISOString()-based
-// date values elsewhere in this file.
+// Adds (or subtracts) whole calendar months, clamping the day for a shorter
+// target month (e.g. Mar 31 - 1 month -> Feb 28/29) -- mirrors
+// strava_client.add_months so the date input's default matches what the
+// backend searches. Works in UTC throughout.
 function addMonthsClamped(date, months) {
   const year = date.getUTCFullYear();
   const month = date.getUTCMonth() + months;
@@ -239,30 +193,22 @@ let areaClearButtonEl = null;
 let areaDateInputEl = null;
 let areaStatusEl = null;
 
-// Refits the view to the union of every currently-shown route, so adding
-// another day's activity zooms out (and re-centers) to keep the whole
-// multi-day adventure in frame instead of just the most recently added leg.
+// Refits to the union of every shown route, so adding another day's activity
+// zooms out to keep the whole trip in frame instead of just the latest leg.
 function fitToSelectedRoutes() {
   const bounds = L.latLngBounds([]);
   selectedActivities.forEach((layer) => bounds.extend(layer.getBounds()));
-  // A little padding so the outermost routes aren't flush against the edge
-  // of the viewport.
   if (bounds.isValid()) map.fitBounds(bounds, { padding: [30, 30] });
 }
 
-// fit=false lets a batch of additions (e.g. an area search matching several
-// activities) skip the auto-fit on every single one -- each call's animated
-// fitBounds would otherwise interrupt the previous one's, since they all fire
-// back-to-back as each activity's fetch resolves, settling on whichever
-// route happened to load last instead of the union of all of them. The
-// caller does one fitToSelectedRoutes() itself once the whole batch is in.
+// fit=false lets a batch of additions (e.g. an area search) skip auto-fit per
+// item -- concurrent fitBounds calls would otherwise race and settle on
+// whichever route loaded last. Caller fits once after the whole batch is in.
 function addStravaRoute(activityId, geojson, { fit = true } = {}) {
   const latlngs = geojson.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
 
-  // Sits underneath the visible line as a border, so it only peeks out
-  // around it instead of covering it. Hidden by default, shown only while
-  // this route's popup is open, to set the selected route apart from one
-  // that's merely hovered.
+  // Border shown only while this route's popup is open, to set the selected
+  // route apart from one merely hovered.
   const selectedOutline = L.polyline(latlngs, {
     color: '#fff',
     weight: STRAVA_LINE_WEIGHT + 3,
@@ -276,9 +222,8 @@ function addStravaRoute(activityId, geojson, { fit = true } = {}) {
     interactive: false,
   });
 
-  // Opacity is kept just above zero rather than exactly 0 -- some browsers
-  // stop hit-testing a stroke once its paint is fully transparent, which
-  // would make this line invisible to the mouse as well as the eye.
+  // Opacity kept just above zero -- some browsers stop hit-testing a fully
+  // transparent stroke.
   const hitLine = L.polyline(latlngs, {
     color: STRAVA_COLOR,
     weight: STRAVA_LINE_WEIGHT + STRAVA_CLICK_PADDING * 2,
@@ -289,11 +234,9 @@ function addStravaRoute(activityId, geojson, { fit = true } = {}) {
   hitLine.on('popupopen', () => selectedOutline.setStyle({ opacity: 1 }));
   hitLine.on('popupclose', () => selectedOutline.setStyle({ opacity: 0 }));
   hitLine.bindPopup(buildActivityPopupHtml(geojson.properties || {}));
-  // A click anywhere in the hit line's wide padding still opens the popup at
-  // the exact clicked pixel by default, which points the popup's tip off to
-  // the side of the actual route whenever the click landed off the visible
-  // line. Snap it to the closest point on the line itself instead, right
-  // after the default open (which bindPopup already wired above).
+  // A click anywhere in the padding opens the popup at the exact clicked
+  // pixel, pointing its tip off to the side when the click landed off the
+  // visible line. Snap it to the closest point on the line instead.
   hitLine.on('click', (e) => {
     const closest = hitLine.closestLayerPoint(map.latLngToLayerPoint(e.latlng));
     if (closest) hitLine.getPopup().setLatLng(map.layerPointToLatLng(closest));
@@ -316,10 +259,8 @@ function removeStravaRoute(activityId) {
   fitToSelectedRoutes();
 }
 
-// Re-renders the activity list from the already-fetched cache so its
-// checkmarks reflect the current selection -- a no-op if the list hasn't
-// loaded yet (e.g. selection changed via the paste-URL flow before the list
-// fetch resolved).
+// Re-renders the activity list from cache so checkmarks reflect current
+// selection -- a no-op if the list hasn't loaded yet.
 function refreshActivityListSelection() {
   if (activitiesCache !== null) renderActivityList(activitiesCache);
 }
@@ -330,10 +271,8 @@ function sortActivitiesByDateDesc(activities) {
   return [...activities].sort((a, b) => (b.start_date_local || '').localeCompare(a.start_date_local || ''));
 }
 
-// Folds newly-found activities into the cached list (deduping by id, an area
-// search can rediscover one already in the top-10 list) and re-sorts by date
-// so area-search matches take their proper place among the top-10 instead of
-// just being appended.
+// Folds newly-found activities into the cache (deduping by id -- an area
+// search can rediscover a top-10 activity) and re-sorts by date.
 function mergeIntoActivitiesCache(newActivities) {
   const byId = new Map((activitiesCache || []).map((a) => [String(a.id), a]));
   newActivities.forEach((a) => byId.set(String(a.id), a));
@@ -360,10 +299,9 @@ const StravaControl = L.Control.extend({
 
   onAdd() {
     const container = L.DomUtil.create('div', 'strava-control');
-    // Leaflet floats top-right controls (float: right), so this container
-    // shrink-wraps to its widest child. Once the panel (220px) appears, a
-    // block-level button would stretch to match and drift left with it --
-    // flex + align-items keeps the button pinned to the right edge instead.
+    // Leaflet floats top-right controls, so this container shrink-wraps to
+    // its widest child. flex + align-items keeps the button pinned right
+    // instead of stretching to match the 220px panel once it appears.
     container.style.display = 'flex';
     container.style.flexDirection = 'column';
     container.style.alignItems = 'flex-end';
@@ -380,9 +318,8 @@ const StravaControl = L.Control.extend({
     button.style.cursor = 'pointer';
     button.style.boxShadow = '0 1px 4px rgba(0,0,0,0.4)';
 
-    // Starts hidden -- the panel must never auto-expand, including right
-    // after the OAuth redirect back to '/', so the map-centric UI stays
-    // uncluttered until the user deliberately clicks the button.
+    // Starts hidden -- must never auto-expand (including right after the
+    // OAuth redirect) until the user clicks the button.
     const panel = L.DomUtil.create('div', 'strava-panel', container);
     panel.style.display = 'none';
     panel.style.marginTop = '4px';
@@ -423,13 +360,10 @@ const StravaControl = L.Control.extend({
     stravaStatusEl = status;
     stravaListEl = list;
 
-    // "Area activities" -- a second, independent entry point below the main
-    // Strava button/panel: finds activities beyond the last 10 by testing
+    // "Area activities" -- finds activities beyond the last 10 by testing
     // whether their route passes through the map's current viewport, for a
-    // rolling one-month window starting from a chosen date. Matches feed into
-    // the same selectedActivities/activitiesCache machinery as the top-10
-    // list, so they show up (checked) in that same list and can be
-    // deselected the same way.
+    // rolling one-month window from a chosen date. Matches feed into the same
+    // selectedActivities/activitiesCache as the top-10 list.
     const areaButton = L.DomUtil.create('button', 'strava-area-button', container);
     areaButton.textContent = 'Area activities';
     areaButton.style.marginTop = '4px';
@@ -546,8 +480,8 @@ async function loadActivitiesList() {
   const resp = await fetch('/strava/activities');
   const body = await resp.json();
   if (!resp.ok) {
-    // Leave activitiesCache as null so the next expand retries instead of
-    // caching a transient failure (e.g. a rate limit).
+    // Leave activitiesCache null so the next expand retries instead of
+    // caching a transient failure.
     stravaStatusEl.textContent = body.error || 'Failed to load activities.';
     return;
   }
@@ -591,9 +525,8 @@ function renderActivityList(activities) {
   });
 }
 
-// Selecting/deselecting doesn't collapse the panel -- picking several
-// activities for the same multi-day trip is the common case, and closing
-// the panel after every click would force a re-open for each one.
+// Doesn't collapse the panel -- picking several activities for the same trip
+// is common, and closing on every click would force a re-open each time.
 async function onActivityItemClick(activityId) {
   if (selectedActivities.has(String(activityId))) {
     removeStravaRoute(activityId);
@@ -646,8 +579,8 @@ async function onAreaSearchClick() {
   }
 
   const found = body.activities;
-  // fit:false on each -- fitting once at the end (below) covers the whole
-  // batch instead of racing an animated fitBounds per activity.
+  // fit:false per item -- fit once at the end for the whole batch instead of
+  // racing an animated fitBounds per activity.
   await Promise.all(
     found.filter((a) => !selectedActivities.has(String(a.id))).map((a) => fetchAndAddRoute(a.id, { fit: false })),
   );
@@ -674,14 +607,12 @@ function onAreaClearClick() {
 
 // Smooth, velocity-sensitive wheel zoom.
 //
-// Leaflet's built-in scroll-wheel handler snaps straight to the next whole zoom
-// level on every tick. With zoomSnap:0 the map can instead sit at any fractional
-// zoom: Leaflet keeps showing the nearest integer zoom's tiles, CSS-scaled, and
-// only fetches a new tile layer once the (rounded) zoom actually changes. This
-// handler drives that fractional zoom continuously off the wheel/trackpad,
-// scaling the zoom rate by how fast the input is moving: a quick flick
-// accelerates the zoom, while slow, steady scrolling stays close to the base
-// linear rate.
+// Leaflet's built-in handler snaps straight to the next whole zoom level per
+// tick. With zoomSnap:0 the map can sit at any fractional zoom -- Leaflet
+// CSS-scales the nearest integer zoom's tiles and only fetches a new layer
+// once the rounded zoom changes. This handler drives that fractional zoom
+// continuously off the wheel/trackpad, scaling the rate by input speed: a
+// quick flick accelerates, slow scrolling stays near the base linear rate.
 L.Map.SmoothWheelZoom = L.Handler.extend({
   addHooks() {
     L.DomEvent.on(this._map.getContainer(), 'wheel', this._onWheel, this);
@@ -700,15 +631,14 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
     const rawDelta = L.DomEvent.getWheelDelta(e);
     const delta = e.ctrlKey ? rawDelta * PINCH_DELTA_MULTIPLIER : rawDelta;
     const now = performance.now();
-    // The first tick of a gesture has no prior event to measure a real
-    // interval against, so it can't be "fast" yet -- treat it as speed 0
-    // rather than guessing a default dt, which would fake an acceleration
-    // spike on every single isolated notch.
+    // The first tick of a gesture has no prior event to measure an interval
+    // against, so treat it as speed 0 rather than faking a spike on every
+    // isolated notch.
     const speed = this._lastTime ? Math.abs(delta) / Math.min(now - this._lastTime, 200) : 0;
     this._lastTime = now;
 
-    // Smoothed (EMA) speed of the wheel motion, in delta-units per ms, so a
-    // single jittery event can't swing the acceleration wildly.
+    // Smoothed (EMA) wheel speed so a single jittery event can't swing the
+    // acceleration wildly.
     this._speed = this._speed === undefined ? speed : this._speed + (speed - this._speed) * 0.5;
 
     const acceleration = 1 + this._speed * ACCEL_GAIN;
@@ -741,31 +671,21 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
       this._raf = requestAnimationFrame(() => this._step());
     } else {
       this._raf = null;
-      // The gesture is at rest: fire the same completion events Leaflet
-      // itself fires at the end of a move ('moveend', plus 'zoomend' if the
-      // zoom actually changed) so GridLayer fills in any edge tiles the
-      // per-frame preview skipped and the shared vector renderer resyncs -- WITHOUT
-      // going through Map#_resetView. _resetView fires 'viewprereset' first,
-      // which GridLayer handles via _invalidateAll: it deletes every zoom
-      // level and every tile outright, forcing a full reload from scratch.
-      // That's harmless mid-gesture (there's no visible tile to lose), but
-      // doing it once the gesture is already settled and every tile is
-      // sitting there loaded is exactly what caused a grey flash right as
-      // zooming came to a stop.
+      // Settled: fire the completion events Leaflet fires at the end of a
+      // move ('moveend', plus 'zoomend' if zoom changed) so GridLayer fills
+      // any skipped edge tiles and the shared renderer resyncs -- WITHOUT
+      // going through Map#_resetView, whose 'viewprereset' makes GridLayer
+      // drop and reload every tile. Harmless mid-gesture, but doing that once
+      // the gesture is already settled is exactly what caused the grey flash.
       map._moveEnd(this._startZoom !== zoom);
     }
   },
 
-  // Anchors `zoom` around a fixed container point without going through
-  // Map#setView -- setView (even with animate:false) always routes through
-  // Map#_resetView, which unconditionally re-centers the map pane and fires
-  // 'viewreset', causing every tile layer to drop and re-fetch all of its
-  // tiles. Doing that on every animation frame of a zoom gesture is what
-  // made tiles flash grey while zooming. Map#_move (the same private method
-  // Leaflet's own pinch-zoom handler uses per touchmove) only fires 'zoom'/
-  // 'move', which GridLayer treats as a cheap CSS-transform rescale of its
-  // already-loaded tiles -- it only fetches/prunes tiles once the *rounded*
-  // zoom actually crosses an integer level.
+  // Anchors `zoom` around a fixed container point without Map#setView, which
+  // always routes through Map#_resetView and re-fetches every tile via
+  // 'viewreset'. Map#_move (used by Leaflet's own pinch handler) only fires
+  // 'zoom'/'move', which GridLayer treats as a cheap CSS rescale, fetching
+  // new tiles only once the rounded zoom crosses an integer level.
   _setZoomAroundNoReset(containerPoint, zoom) {
     const map = this._map;
     const scale = map.getZoomScale(zoom);

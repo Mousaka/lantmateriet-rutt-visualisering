@@ -21,13 +21,11 @@ def get_tile_url(username, password):
         if ident is None or 'topowebb' not in ident.text.lower():
             continue
         if 'nedtonad' in ident.text.lower():
-            # "nedtonad" is the toned-down/faded variant meant as a backdrop
-            # layer for overlays - skip it in favor of the full-color map.
+            # "nedtonad" is the faded backdrop variant - skip for the full-color map.
             continue
         for res in layer.findall('wmts:ResourceURL', ns):
             if res.get('format') == 'image/png':
                 template = res.get('template')
-                # Convert OGC placeholders to contextily format
                 template = template.replace('{TileMatrixSet}', '3857')
                 template = template.replace('{TileMatrix}', '{z}')
                 template = template.replace('{TileRow}', '{y}')
