@@ -10,6 +10,16 @@ const BASE_SENSITIVITY = 0.005;
 // would give a slow scroll.
 const ACCEL_GAIN = 1.6;
 
+// Trackpad pinch (and ctrl+wheel) is reported to the browser as a 'wheel'
+// event with ctrlKey set, but its deltaY is on a much smaller scale than a
+// same-feeling two-finger scroll -- browsers encode it as a rate of scale
+// change rather than a scroll distance. Left untouched, that tiny delta feeds
+// straight into BASE_SENSITIVITY/ACCEL_GAIN below and reads as both sluggish
+// and non-accelerating, even for a fast pinch. Scaling it up here (applied to
+// the same delta used for both the zoom step and the speed/acceleration calc)
+// brings pinch in line with scroll rather than needing a second tuned curve.
+const PINCH_DELTA_MULTIPLIER = 8;
+
 // Every vector layer that needs per-frame re-projection during a smooth zoom
 // gesture (see the 'zoom' handler registered by trackZoomSyncedLayer below)
 // instead of being left to Leaflet's CSS-transform preview. All such layers
@@ -687,7 +697,8 @@ L.Map.SmoothWheelZoom = L.Handler.extend({
 
     this._pivot = map.mouseEventToContainerPoint(e);
 
-    const delta = L.DomEvent.getWheelDelta(e);
+    const rawDelta = L.DomEvent.getWheelDelta(e);
+    const delta = e.ctrlKey ? rawDelta * PINCH_DELTA_MULTIPLIER : rawDelta;
     const now = performance.now();
     // The first tick of a gesture has no prior event to measure a real
     // interval against, so it can't be "fast" yet -- treat it as speed 0
