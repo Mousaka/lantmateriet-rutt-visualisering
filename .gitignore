@@ -4,9 +4,6 @@
 # Node
 node_modules/
 
-# Elm
-elm-stuff/
-
 # Python
 __pycache__/
 *.py[cod]
