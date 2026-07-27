@@ -2,13 +2,17 @@ import xml.etree.ElementTree as ET
 import requests
 from requests.auth import HTTPBasicAuth
 
+CAPABILITIES_TIMEOUT = (3.05, 15)
+
 
 def get_tile_url(username, password):
     caps_url = (
         "https://maps.lantmateriet.se/open/topowebb-ccby/v1/wmts"
         "?request=GetCapabilities&version=1.0.0&service=wmts"
     )
-    resp = requests.get(caps_url, auth=HTTPBasicAuth(username, password))
+    # Let a timeout propagate -- the app can't serve tiles without a resolved
+    # template, so failing loudly at startup beats a half-alive server.
+    resp = requests.get(caps_url, auth=HTTPBasicAuth(username, password), timeout=CAPABILITIES_TIMEOUT)
     resp.raise_for_status()
 
     root = ET.fromstring(resp.content)

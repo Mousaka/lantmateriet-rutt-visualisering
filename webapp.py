@@ -14,6 +14,10 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TILE_CACHE_DIR = os.path.join(BASE_DIR, ".tile_cache", "proxy")
 SECRET_KEY_PATH = os.path.join(BASE_DIR, ".flask_secret_key")
 
+# (connect, read). Tiles are small; a slow one is better dropped than
+# queued, since the browser will re-request on the next pan.
+TILE_TIMEOUT = (3.05, 10)
+
 app = Flask(__name__, static_folder="static", static_url_path="")
 
 
@@ -54,7 +58,10 @@ def tile(z, x, y):
         return send_file(cache_path, mimetype="image/png", max_age=86400)
 
     upstream_url = tile_url_template.format(z=z, x=x, y=y)
-    resp = requests.get(upstream_url, auth=auth)
+    try:
+        resp = requests.get(upstream_url, auth=auth, timeout=TILE_TIMEOUT)
+    except requests.exceptions.RequestException:
+        abort(504)
     if resp.status_code != 200:
         abort(502)
 

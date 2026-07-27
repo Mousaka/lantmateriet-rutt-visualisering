@@ -15,6 +15,10 @@ TOKEN_URL = "https://www.strava.com/oauth/token"
 AUTHORIZE_URL = "https://www.strava.com/oauth/authorize"
 API_BASE = "https://www.strava.com/api/v3"
 
+# (connect, read). Strava's activity-list endpoint is genuinely slow for
+# large date windows, hence the roomier read budget.
+STRAVA_TIMEOUT = (3.05, 20)
+
 CLIENT_ID = os.environ.get("STRAVA_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("STRAVA_CLIENT_SECRET")
 
@@ -154,7 +158,7 @@ def exchange_code_for_tokens(code):
         "client_secret": CLIENT_SECRET,
         "code": code,
         "grant_type": "authorization_code",
-    })
+    }, timeout=STRAVA_TIMEOUT)
     resp.raise_for_status()
     data = resp.json()
 
@@ -184,7 +188,7 @@ def refresh_access_token(athlete_id):
         "client_secret": CLIENT_SECRET,
         "grant_type": "refresh_token",
         "refresh_token": tokens["refresh_token"],
-    })
+    }, timeout=STRAVA_TIMEOUT)
     resp.raise_for_status()
     data = resp.json()
     _save_tokens_for_athlete(athlete_id, {
@@ -210,19 +214,24 @@ def _authorized_get(athlete_id, path, params=None):
     Returns the raw Response -- callers own status-code interpretation.
     """
     access_token = get_valid_access_token(athlete_id)
-    resp = requests.get(
-        f"{API_BASE}{path}",
-        params=params,
-        headers={"Authorization": f"Bearer {access_token}"},
-    )
-
-    if resp.status_code == 401:
-        access_token = refresh_access_token(athlete_id)
+    try:
         resp = requests.get(
             f"{API_BASE}{path}",
             params=params,
             headers={"Authorization": f"Bearer {access_token}"},
+            timeout=STRAVA_TIMEOUT,
         )
+
+        if resp.status_code == 401:
+            access_token = refresh_access_token(athlete_id)
+            resp = requests.get(
+                f"{API_BASE}{path}",
+                params=params,
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=STRAVA_TIMEOUT,
+            )
+    except requests.exceptions.Timeout:
+        raise ValueError("Strava did not respond in time -- please try again")
 
     return resp
 

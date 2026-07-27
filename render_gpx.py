@@ -22,6 +22,9 @@ _original_get = requests.get
 def _authed_get(url, **kwargs):
     if 'lantmateriet.se' in url:
         kwargs.setdefault('auth', HTTPBasicAuth(username, password))
+    # setdefault, not clobber -- contextily's own _fetch_tile call already
+    # passes a timeout kwarg through, and that value should win.
+    kwargs.setdefault('timeout', (3.05, 30))
     return _original_get(url, **kwargs)
 requests.get = _authed_get
 
