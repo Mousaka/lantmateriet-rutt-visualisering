@@ -316,7 +316,11 @@ def fetch_activity_route(athlete_id, activity_id):
 
     # The streams endpoint only carries raw latlng samples, so fetch the
     # activity's summary fields (name/date/distance/etc.) separately.
-    details = _authorized_get(athlete_id, f"/activities/{activity_id}").json()
+    details_resp = _authorized_get(athlete_id, f"/activities/{activity_id}")
+    if details_resp.status_code == 429:
+        raise ValueError("Strava rate limit reached -- please wait a few minutes and try again")
+    details_resp.raise_for_status()
+    details = details_resp.json()
 
     return {
         "type": "Feature",
