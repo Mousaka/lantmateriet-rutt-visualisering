@@ -8,6 +8,7 @@ from requests.auth import HTTPBasicAuth
 
 import strava_client
 from lantmateriet_tiles import get_tile_url
+from secure_files import open_private
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TILE_CACHE_DIR = os.path.join(BASE_DIR, ".tile_cache", "proxy")
@@ -18,12 +19,14 @@ app = Flask(__name__, static_folder="static", static_url_path="")
 
 def _get_or_create_secret_key():
     if os.path.exists(SECRET_KEY_PATH):
+        os.chmod(SECRET_KEY_PATH, 0o600)  # repair installs created before this was enforced
         with open(SECRET_KEY_PATH, "r") as f:
             return f.read().strip()
 
     key = secrets.token_hex(32)
-    with open(SECRET_KEY_PATH, "w") as f:
+    with open_private(SECRET_KEY_PATH) as f:
         f.write(key)
+    os.chmod(SECRET_KEY_PATH, 0o600)
     return key
 
 

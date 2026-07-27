@@ -6,6 +6,8 @@ import re
 
 import requests
 
+from secure_files import open_private
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TOKENS_PATH = os.path.join(BASE_DIR, ".strava_tokens.json")
 
@@ -123,6 +125,7 @@ def add_months(dt, months):
 def _load_all_tokens():
     if not os.path.exists(TOKENS_PATH):
         return {}
+    os.chmod(TOKENS_PATH, 0o600)  # repair installs created before this was enforced
     with open(TOKENS_PATH, "r") as f:
         return json.load(f)
 
@@ -130,8 +133,14 @@ def _load_all_tokens():
 def _save_tokens_for_athlete(athlete_id, tokens):
     all_tokens = _load_all_tokens()
     all_tokens[str(athlete_id)] = tokens
-    with open(TOKENS_PATH, "w") as f:
+    # open_private, not open(): every visitor's tokens live in this one file, so
+    # a world-readable window here leaks all of them, not just this athlete's.
+    # (A future atomic-write pass replacing this with a temp-file+os.replace
+    # sequence must create the temp file with open_private too, since
+    # os.replace preserves the source file's mode.)
+    with open_private(TOKENS_PATH) as f:
         json.dump(all_tokens, f)
+    os.chmod(TOKENS_PATH, 0o600)
 
 
 def is_connected(athlete_id):

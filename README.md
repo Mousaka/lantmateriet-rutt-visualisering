@@ -58,6 +58,14 @@ ID in `.strava_tokens.json` (gitignored). Two different people using the app in 
 browsers each authorize and see only their own activities — nobody can pull another user's private
 activity just by guessing an ID.
 
+`.strava_tokens.json` and `.flask_secret_key` (the session-cookie signing key) are both gitignored
+secrets kept at `0o600` on disk — the app tightens their permissions itself on every start, so a
+world-readable file left by an older version gets repaired automatically. Whoever holds
+`.flask_secret_key` can forge a session cookie claiming any athlete ID, so if the host is ever
+suspected compromised, delete it (`rm .flask_secret_key`) to force a fresh key on next start; every
+visitor's session cookie becomes invalid and they just reconnect, but their stored Strava tokens in
+`.strava_tokens.json` are unaffected since those are keyed by athlete ID, not by session.
+
 You'll need a Strava API application (create one at https://www.strava.com/settings/api) with its
 **Authorization Callback Domain** set to `localhost`, plus these env vars:
 
