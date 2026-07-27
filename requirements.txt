@@ -1,5 +1,6 @@
 # Web app
 flask~=3.1
+flask-limiter~=3.8
 requests~=2.34
 
 # Static PNG rendering (render_gpx.py)

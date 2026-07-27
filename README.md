@@ -37,6 +37,15 @@ LANTMATERIET_USERNAME=... LANTMATERIET_PASSWORD=... python webapp.py
 Then open http://localhost:5000/ in a browser. Fetched tiles are cached on disk under
 `.tile_cache/proxy/`.
 
+Since the app is shared with other people, `/tiles` requires a connected Strava session whenever
+Strava is configured (see "Strava integration" below) — otherwise anyone with the URL could walk
+every tile in Sweden on these Lantmäteriet credentials with no rate limit and no visibility into who
+was doing it. A first-time visitor sees an overlay explaining this with a Connect button, instead of
+a blank map. If Strava isn't configured at all, the gate falls open and tiles are served to everyone,
+since a gate nobody can pass is a broken app, not a secure one — the server prints which mode is
+active on startup. Uncached tile fetches are logged to stderr (athlete ID, remote address, z/x/y,
+upstream status), and `/tiles` is rate-limited per IP (240 requests/minute) regardless of login state.
+
 ### Exposing the server from inside a Claude Code sandbox
 
 The server binds to `host="::"` so it accepts connections on both IPv4 and IPv6, which is required
@@ -83,8 +92,10 @@ python webapp.py
 
 Unlike `LANTMATERIET_USERNAME`/`LANTMATERIET_PASSWORD` (required — the server won't start without
 them), both Strava vars are optional: leave both unset and the map still works, just with the Strava
-button hidden. Setting only one of the two is always a mistake, though, so the server refuses to
-start in that case rather than fail on the first click.
+button hidden *and the tile gate open* (see "Interactive web viewer" above) — an unconfigured server
+has no way for anyone to log in, so it serves tiles to everyone instead of to no one. Setting only one
+of the two is always a mistake, though, so the server refuses to start in that case rather than fail
+on the first click.
 
 `PUBLIC_BASE_URL` (default `http://localhost:5000`) is the base URL the server puts in the OAuth
 `redirect_uri` it sends to Strava — pinned to this config value rather than read from the request's
@@ -136,8 +147,12 @@ python3 -m pip install --break-system-packages -r requirements-dev.txt
 python3 -m playwright install --with-deps chromium
 ```
 
-Start the server in one terminal (`LANTMATERIET_USERNAME=... LANTMATERIET_PASSWORD=... python webapp.py`),
-then in another terminal:
+Start the server in one terminal **with `STRAVA_CLIENT_ID`/`STRAVA_CLIENT_SECRET` left unset**
+(`LANTMATERIET_USERNAME=... LANTMATERIET_PASSWORD=... python webapp.py`), so the tile gate falls
+open and the map-behavior tests below don't need to carry auth setup. If Strava vars happen to be
+set in your shell, unset them for this server (`env -u STRAVA_CLIENT_ID -u STRAVA_CLIENT_SECRET
+...`) — otherwise every test in this file fails with no obvious explanation, since they all load the
+page and assert on tile behavior without a Strava session. Then in another terminal:
 
 ```bash
 python3 -m pytest test_webapp_tiles.py -v --browser chromium
@@ -145,6 +160,14 @@ python3 -m pytest test_webapp_tiles.py -v --browser chromium
 
 The tests hit `http://localhost:5000` directly, so the server must already be running — they don't
 start it themselves.
+
+Two tests (marked `@pytest.mark.gated`) cover the tile gate itself and need the *opposite* server
+configuration — `STRAVA_CLIENT_ID`/`STRAVA_CLIENT_SECRET` set, and no session. They're skipped by
+default; run them against a separately-started, Strava-configured server with:
+
+```bash
+RUN_GATED_TILE_TESTS=1 python3 -m pytest test_webapp_tiles.py -v --browser chromium -k gated
+```
 
 `test_strava_client.py`, by contrast, needs neither a running server nor a browser — it covers
 `strava_client.py`'s pure functions plus its network-calling paths (`requests-mock`'d), so it runs

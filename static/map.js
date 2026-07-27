@@ -77,12 +77,22 @@ const map = L.map('map', {
   renderer: L.svg({ padding: 2 }),
 }).setView([62.5, 15.0], 5); // default view covering all of Sweden
 
-L.tileLayer('/tiles/{z}/{x}/{y}.png', {
-  minZoom: MIN_ZOOM,
-  maxZoom: MAX_ZOOM,
-  maxNativeZoom: 15, // no tiles past z15; Leaflet upscales them instead of requesting z>15.
-  attribution: 'Lantmäteriet, CC0',
-}).addTo(map);
+// Tiles require a Strava login when the gate is active (see webapp.py's
+// require_tile_access), so the layer is added lazily rather than here --
+// adding it unconditionally would just fire a burst of 403s at a gated,
+// unauthenticated visitor. See applyStravaStatus/addTileLayerIfNeeded below.
+let tileLayer = null;
+
+function addTileLayerIfNeeded() {
+  if (tileLayer) return;
+  tileLayer = L.tileLayer('/tiles/{z}/{x}/{y}.png', {
+    minZoom: MIN_ZOOM,
+    maxZoom: MAX_ZOOM,
+    maxNativeZoom: 15, // no tiles past z15; Leaflet upscales them instead of requesting z>15.
+    attribution: 'Lantmäteriet, CC0',
+  }).addTo(map);
+  tileLayer.on('tileerror', onTileError);
+}
 
 // Strava button (top-right): connect to Strava, or (once connected) expand a
 // list of the last 10 activities -- click one to draw its route alongside the
@@ -460,12 +470,96 @@ const StravaControl = L.Control.extend({
 
 map.addControl(new StravaControl());
 
-// available is false when the server has no Strava credentials configured
-// (see strava_client.ENABLED) -- hide the whole control rather than leave a
-// button that can only ever lead to a broken connect flow.
-fetch('/strava/status').then((r) => r.json()).then((status) => {
+function connectToStrava() {
+  window.location.href = '/strava/connect';
+}
+
+let tileGateOverlayEl = null;
+
+// Centered card explaining why the map is blank, since the tile gate makes
+// Strava login the app's front door -- without this a gated, unauthenticated
+// visitor would just see a grey void plus a wall of 403s in the console.
+function showTileGateOverlay() {
+  if (tileGateOverlayEl) return;
+
+  const overlay = L.DomUtil.create('div', 'tile-gate-overlay', document.body);
+  overlay.style.position = 'fixed';
+  overlay.style.inset = '0';
+  overlay.style.display = 'flex';
+  overlay.style.alignItems = 'center';
+  overlay.style.justifyContent = 'center';
+  overlay.style.background = 'rgba(0, 0, 0, 0.55)';
+  overlay.style.zIndex = '2000'; // above every Leaflet pane and control
+
+  const card = L.DomUtil.create('div', 'tile-gate-card', overlay);
+  card.style.background = '#fff';
+  card.style.borderRadius = '8px';
+  card.style.padding = '24px 28px';
+  card.style.maxWidth = '320px';
+  card.style.textAlign = 'center';
+  card.style.fontFamily = 'sans-serif';
+  card.style.boxShadow = '0 2px 12px rgba(0, 0, 0, 0.4)';
+
+  const message = L.DomUtil.create('div', '', card);
+  message.textContent = 'This map requires a connected Strava account.';
+  message.style.marginBottom = '16px';
+  message.style.color = '#222';
+  message.style.fontSize = '14px';
+
+  // Same orange styling as the top-right Strava button, and the same
+  // connect flow -- just reachable without having to find that button first.
+  const button = L.DomUtil.create('button', 'strava-button tile-gate-connect-button', card);
+  button.textContent = 'Connect to Strava';
+  button.style.background = '#FC4C02';
+  button.style.color = '#fff';
+  button.style.border = 'none';
+  button.style.borderRadius = '4px';
+  button.style.padding = '8px 16px';
+  button.style.fontFamily = 'sans-serif';
+  button.style.fontSize = '14px';
+  button.style.cursor = 'pointer';
+  L.DomEvent.on(button, 'click', connectToStrava);
+
+  tileGateOverlayEl = overlay;
+}
+
+function hideTileGateOverlay() {
+  if (!tileGateOverlayEl) return;
+  tileGateOverlayEl.remove();
+  tileGateOverlayEl = null;
+}
+
+// Single source of truth for what /strava/status implies about the map: hide
+// the Strava control entirely when the feature isn't configured server-side,
+// and only show tiles once the gate is satisfied (open, or this visitor is
+// connected). Called on load, and again from onTileError below when a
+// session lapses mid-use.
+function applyStravaStatus(status) {
   if (!status.available) stravaControlEl.style.display = 'none';
-});
+
+  if (!status.tiles_gated || status.connected) {
+    hideTileGateOverlay();
+    addTileLayerIfNeeded();
+  } else {
+    showTileGateOverlay();
+  }
+}
+
+// Guards onTileError to at most one /strava/status re-check in flight -- a
+// single pan fires up to eight tile requests, so without this a lapsed
+// session would fire eight redundant re-checks instead of one.
+let gateRecoveryInFlight = false;
+
+function onTileError() {
+  if (gateRecoveryInFlight) return;
+  gateRecoveryInFlight = true;
+  fetch('/strava/status')
+    .then((r) => r.json())
+    .then(applyStravaStatus)
+    .finally(() => { gateRecoveryInFlight = false; });
+}
+
+fetch('/strava/status').then((r) => r.json()).then(applyStravaStatus);
 
 async function onStravaButtonToggle() {
   const status = await fetch('/strava/status').then((r) => r.json());

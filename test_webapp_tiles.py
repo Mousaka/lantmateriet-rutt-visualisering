@@ -1,8 +1,22 @@
 """Covers zoom behavior past Lantmäteriet's max native zoom (15) for the topowebb layer."""
 
+import os
 import re
 
+import pytest
+
 BASE_URL = "http://localhost:5000"
+
+# The gate tests below need a server started WITH Strava configured, which is
+# the opposite of every other test in this file (see the module docstring in
+# README.md's Tests section). Opt-in via env var rather than autodetecting,
+# so a plain `pytest` run against the normal (Strava-unconfigured) test server
+# skips them instead of failing confusingly.
+GATED_TESTS_ENABLED = os.environ.get("RUN_GATED_TILE_TESTS") == "1"
+requires_gated_server = pytest.mark.skipif(
+    not GATED_TESTS_ENABLED,
+    reason="set RUN_GATED_TILE_TESTS=1 and start the test server with STRAVA_CLIENT_ID/SECRET set",
+)
 
 # z16 is past the topowebb-ccby layer's max native zoom (15).
 OUT_OF_RANGE_TILE_PATH = "/tiles/16/35081/17931.png"
@@ -139,7 +153,10 @@ def test_route_line_is_reprojected_every_frame_instead_of_css_stretched(page):
             "coordinates": [[12.5, 63.0], [12.52, 63.01], [12.55, 63.02], [12.58, 63.03]],
         },
     }
-    page.route(re.compile(r"/strava/status$"), lambda route: route.fulfill(json={"connected": True}))
+    page.route(
+        re.compile(r"/strava/status$"),
+        lambda route: route.fulfill(json={"connected": True, "available": True, "tiles_gated": True}),
+    )
     page.route(re.compile(r"/strava/activities$"), lambda route: route.fulfill(json={"activities": []}))
     page.route(re.compile(r"/strava/activity\?"), lambda route: route.fulfill(json=sample_route))
     page.on("dialog", lambda dialog: dialog.accept("12345"))
@@ -239,3 +256,19 @@ def test_in_range_tile_is_served(page):
     response = page.request.get(f"{BASE_URL}/tiles/8/137/70.png")
     assert response.status == 200
     assert response.headers["content-type"] == "image/png"
+
+
+@pytest.mark.gated
+@requires_gated_server
+def test_tiles_are_refused_without_a_strava_session(page):
+    response = page.request.get(f"{BASE_URL}/tiles/8/137/70.png")
+    assert response.status == 403
+
+
+@pytest.mark.gated
+@requires_gated_server
+def test_landing_page_explains_the_gate_instead_of_showing_a_broken_map(page):
+    page.goto(f"{BASE_URL}/")
+    page.wait_for_timeout(500)
+    assert page.locator(".tile-gate-overlay").is_visible()
+    assert page.locator(".leaflet-tile").count() == 0  # layer not added at all

@@ -1,10 +1,13 @@
 import os
 import secrets
-from datetime import datetime, timezone
+import sys
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import requests
-from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, session
+from flask import Flask, Response, abort, g, jsonify, redirect, request, send_file, send_from_directory, session
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from requests.auth import HTTPBasicAuth
 
 import strava_client
@@ -45,6 +48,29 @@ def _get_or_create_secret_key():
 # each visitor can only fetch their own activities.
 app.secret_key = _get_or_create_secret_key()
 
+# The session cookie is now the sole tile credential (see require_tile_access
+# below), so it needs hardening even though it was previously just a login
+# convenience.
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,   # JS can't read it; limits XSS damage
+    SESSION_COOKIE_SAMESITE="Lax",  # Lax, not Strict: /strava/callback is a cross-site
+                                     # top-level GET and needs the cookie to survive it,
+                                     # or the OAuth state check below breaks
+    SESSION_COOKIE_SECURE=False,    # localhost / sbx ports only -- True would break login
+                                     # entirely over http. Revisit if TLS is ever added.
+)
+app.permanent_session_lifetime = timedelta(days=30)
+
+# Default memory:// storage is per-process, which is correct as long as this
+# runs as the single process started below; it would silently divide the
+# limit if that ever became multiple worker processes.
+#
+# get_remote_address reads request.remote_addr, which is correct for this
+# deployment (nothing in front of it). Do NOT add ProxyFix: with no actual
+# proxy in front, trusting X-Forwarded-For would let a client spoof its own
+# rate-limit identity, which is worse than not rate-limiting by IP at all.
+limiter = Limiter(get_remote_address, app=app, default_limits=[], storage_uri="memory://")
+
 
 def _require_env(*names):
     """Read required env vars, reporting every missing one at once.
@@ -79,13 +105,42 @@ if _parsed_public_base_url.scheme not in ("http", "https") or not _parsed_public
 tile_url_template = get_tile_url(username, password)
 print(f"Resolved tile URL template: {tile_url_template}")
 
+if strava_client.ENABLED:
+    print("Tile gate: active -- /tiles requires a connected Strava session")
+else:
+    print("Tile gate: OPEN -- Strava is not configured, so tiles are served to everyone")
+
+
+@app.before_request
+def require_tile_access():
+    if not request.path.startswith("/tiles/"):
+        return None
+    if not strava_client.ENABLED:
+        # Strava isn't configured, so no visitor could ever satisfy this gate.
+        # Falling open beats serving nobody a map; the startup banner says so.
+        return None
+    if strava_client.is_connected(session.get("strava_athlete_id")):
+        return None
+    # 403, never a redirect: Leaflet would render an HTML login page as a
+    # broken image and log a baffling console error.
+    abort(403)
+
 
 @app.route("/")
 def index():
     return send_from_directory(app.static_folder, "index.html")
 
 
+def _tile_hit_upstream(_response):
+    # Counting cache hits and the pre-upstream z>15 rejection against the
+    # limit would punish ordinary re-viewing of already-fetched tiles instead
+    # of the runaway-script case the limit exists for -- only deduct for a
+    # request that actually spent a Lantmäteriet credential.
+    return getattr(g, "tile_upstream_fetch", False)
+
+
 @app.route("/tiles/<int:z>/<int:x>/<int:y>.png")
+@limiter.limit("240/minute", deduct_when=_tile_hit_upstream)  # a fast pan is ~8 tiles; 240/min leaves ample headroom
 def tile(z, x, y):
     cache_path = os.path.join(TILE_CACHE_DIR, str(z), str(x), f"{y}.png")
     if os.path.exists(cache_path):
@@ -98,11 +153,25 @@ def tile(z, x, y):
     if not (MIN_TILE_ZOOM <= z <= MAX_NATIVE_ZOOM):
         return Response(status=204)
 
+    g.tile_upstream_fetch = True
     upstream_url = tile_url_template.format(z=z, x=x, y=y)
     try:
         resp = requests.get(upstream_url, auth=auth, timeout=TILE_TIMEOUT)
     except requests.exceptions.RequestException:
+        print(
+            f"tile fetch error: athlete={session.get('strava_athlete_id')} "
+            f"remote={request.remote_addr} z={z} x={x} y={y}",
+            file=sys.stderr,
+        )
         abort(504)
+
+    # Visibility into who's using the proxy and how -- only for uncached
+    # fetches, or this is 90% noise from repeat views of the same tile.
+    print(
+        f"tile fetch: athlete={session.get('strava_athlete_id')} remote={request.remote_addr} "
+        f"z={z} x={x} y={y} upstream_status={resp.status_code}",
+        file=sys.stderr,
+    )
 
     if resp.status_code == 404:
         return Response(status=204)  # upstream says this tile doesn't exist
@@ -157,16 +226,18 @@ def strava_callback():
 
     athlete_id = strava_client.exchange_code_for_tokens(code)
     session["strava_athlete_id"] = athlete_id
+    session.permanent = True  # survive browser restarts; see permanent_session_lifetime above
     return redirect("/")
 
 
 @app.route("/strava/status")
 def strava_status():
     if not strava_client.ENABLED:
-        return jsonify({"connected": False, "available": False})
+        return jsonify({"connected": False, "available": False, "tiles_gated": False})
     return jsonify({
         "connected": strava_client.is_connected(session.get("strava_athlete_id")),
         "available": True,
+        "tiles_gated": True,
     })
 
 
