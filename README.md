@@ -6,7 +6,7 @@ Renders a GPX route on a Lantmäteriet topographic map and saves it as a PNG.
 
 ```bash
 python -m venv .venv
-pip install gpxpy requests geopandas contextily matplotlib
+pip install -r requirements.txt
 ```
 
 ## Running
@@ -27,7 +27,7 @@ the GPX route drawn as an overlay. It proxies tile requests server-side so the L
 credentials never reach the browser.
 
 ```bash
-pip install flask
+pip install -r requirements.txt
 LANTMATERIET_USERNAME=... LANTMATERIET_PASSWORD=... python webapp.py
 ```
 
@@ -106,7 +106,7 @@ mechanism) for testing, rather than assuming the credential itself is wrong.
 Tests use `pytest` with `pytest-playwright` to drive a real browser against the running server.
 
 ```bash
-python3 -m pip install --break-system-packages pytest pytest-playwright
+python3 -m pip install --break-system-packages -r requirements-dev.txt
 python3 -m playwright install --with-deps chromium
 ```
 
@@ -134,7 +134,7 @@ environment, so it's simplest to install straight onto system Python, bypassing 
 externally-managed-environment guard:
 
 ```bash
-python3 -m pip install --break-system-packages gpxpy requests geopandas contextily matplotlib
+python3 -m pip install --break-system-packages -r requirements.txt
 python3 render_gpx.py
 ```
 

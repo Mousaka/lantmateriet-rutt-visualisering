@@ -1,0 +1,13 @@
+# Web app
+flask~=3.1
+requests~=2.34
+
+# Static PNG rendering (render_gpx.py)
+gpxpy~=1.6
+geopandas~=1.1
+contextily~=1.7      # render_gpx.py patches contextily.tile._fetch_tile (private API) -- verify on upgrade
+matplotlib~=3.11
+shapely~=2.1
+mercantile~=1.2
+pyproj~=3.7
+pillow~=12.3
