@@ -37,6 +37,14 @@ LANTMATERIET_USERNAME=... LANTMATERIET_PASSWORD=... python webapp.py
 Then open http://localhost:5000/ in a browser. Fetched tiles are cached on disk under
 `.tile_cache/proxy/`.
 
+`python webapp.py` serves through `waitress` (a production-grade WSGI server), not Flask's own dev
+server — the dev server handles one request at a time by default, and a single map pan fires 6-8
+concurrent tile requests, so every visitor would queue behind every other visitor. `threads=8` is
+the knob in `webapp.py`'s `__main__` block if tile loading ever feels serialized again. For actual
+development, `FLASK_DEV=1 python webapp.py` switches to Flask's auto-reloading dev server instead —
+convenient for editing, but never use it for anything actually shared, since its debugger is
+arbitrary remote code execution.
+
 Since the app is shared with other people, `/tiles` requires a connected Strava session whenever
 Strava is configured (see "Strava integration" below) — otherwise anyone with the URL could walk
 every tile in Sweden on these Lantmäteriet credentials with no rate limit and no visibility into who
@@ -48,9 +56,10 @@ upstream status), and `/tiles` is rate-limited per IP (240 requests/minute) rega
 
 ### Exposing the server from inside a Claude Code sandbox
 
-The server binds to `host="::"` so it accepts connections on both IPv4 and IPv6, which is required
-for `sbx ports --publish` to work correctly (see comment in `webapp.py`). To reach it from your
-host browser, publish the port from the host:
+The server listens on both `[::]:5000` and `0.0.0.0:5000` (see the `waitress.serve(...)` call in
+`webapp.py`'s `__main__` block) so it accepts connections on both IPv6 and IPv4, which is required
+for `sbx ports --publish` to work correctly. To reach it from your host browser, publish the port
+from the host:
 
 ```bash
 sbx ports <sandbox-name> --publish 8080:5000/tcp

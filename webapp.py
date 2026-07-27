@@ -1,6 +1,7 @@
 import os
 import secrets
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -182,9 +183,19 @@ def tile(z, x, y):
     if resp.status_code != 200:
         abort(502)  # genuinely a bad upstream response
 
+    # Two threads racing on the same uncached tile both write this path; the
+    # temp-file-plus-os.replace pattern (see strava_client._write_all_tokens)
+    # means a concurrent send_file always sees a whole file, never a torn one.
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-    with open(cache_path, "wb") as f:
-        f.write(resp.content)
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(cache_path), prefix=".tmp.", suffix=".png")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(resp.content)
+        os.replace(tmp_path, cache_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
     return Response(resp.content, mimetype="image/png", headers={"Cache-Control": "max-age=86400"})
 
@@ -302,8 +313,23 @@ def strava_activities_in_area():
 
 
 if __name__ == "__main__":
-    # host="::" so a "localhost"-resolving client trying ::1 first (Happy
-    # Eyeballs) doesn't get connection-reset -- Linux dual-stack sockets accept
-    # IPv4 on a "::" listener too. debug=False since this may be exposed
-    # outside the sandbox, and Werkzeug's debugger allows arbitrary code exec.
-    app.run(host="::", port=5000, debug=False)
+    # FLASK_DEV=1 for auto-reload while editing. Never in a shared deployment:
+    # use_reloader also implies the app runs in a subprocess, and it's easy to
+    # slip debug=True in alongside it -- Werkzeug's debugger is remote code
+    # execution.
+    if os.environ.get("FLASK_DEV") == "1":
+        app.run(host="::", port=5000, debug=False, use_reloader=True, threaded=True)
+    else:
+        from waitress import serve
+
+        # Two explicit listeners, not just "[::]:5000": unlike Werkzeug's
+        # host="::", waitress's IPv6 wildcard listener sets IPV6_V6ONLY, so it
+        # refuses IPv4 connections instead of accepting them as v4-mapped --
+        # verified against this sandbox, where a plain "[::]:5000" listener
+        # left 127.0.0.1 connection-refused. The explicit 0.0.0.0:5000 is what
+        # sbx ports needs for IPv4 clients.
+        #
+        # waitress rather than app.run(): the dev server is single-request-at-a-
+        # time by default, so one slow upstream tile fetch blocks every visitor.
+        # threads=8 comfortably covers the 6-8 tile requests a single pan fires.
+        serve(app, listen="[::]:5000 0.0.0.0:5000", threads=8)
