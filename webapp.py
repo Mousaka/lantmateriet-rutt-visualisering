@@ -44,8 +44,27 @@ def _get_or_create_secret_key():
 # each visitor can only fetch their own activities.
 app.secret_key = _get_or_create_secret_key()
 
-username = os.environ["LANTMATERIET_USERNAME"]
-password = os.environ["LANTMATERIET_PASSWORD"]
+
+def _require_env(*names):
+    """Read required env vars, reporting every missing one at once.
+
+    os.environ[...] raises on the first one, so a fresh setup with neither
+    variable set takes two restarts to discover both. Empty string counts as
+    missing too (a common outcome of `export FOO=$UNSET_VAR`, and of the
+    sandbox placeholder mechanism misfiring), hence os.environ.get(n) rather
+    than the `in` check.
+    """
+    missing = [n for n in names if not os.environ.get(n)]
+    if missing:
+        raise RuntimeError(
+            "Missing required environment variable(s): " + ", ".join(missing)
+            + ". See the Setup section of README.md."
+        )
+    return [os.environ[n] for n in names]
+
+
+username, password = _require_env("LANTMATERIET_USERNAME", "LANTMATERIET_PASSWORD")
+strava_client.check_config()
 auth = HTTPBasicAuth(username, password)
 
 tile_url_template = get_tile_url(username, password)
@@ -94,6 +113,9 @@ def tile(z, x, y):
 
 @app.route("/strava/connect")
 def strava_connect():
+    if not strava_client.ENABLED:
+        return "Strava is not configured on this server", 503
+
     state = secrets.token_urlsafe(16)
     session["strava_oauth_state"] = state
 
@@ -131,7 +153,12 @@ def strava_callback():
 
 @app.route("/strava/status")
 def strava_status():
-    return jsonify({"connected": strava_client.is_connected(session.get("strava_athlete_id"))})
+    if not strava_client.ENABLED:
+        return jsonify({"connected": False, "available": False})
+    return jsonify({
+        "connected": strava_client.is_connected(session.get("strava_athlete_id")),
+        "available": True,
+    })
 
 
 @app.route("/strava/activity")

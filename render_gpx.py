@@ -11,6 +11,13 @@ from lantmateriet_tiles import get_tile_url
 
 ZOOM = 15
 
+# Report every missing var at once rather than os.environ[...]'s fail-on-first,
+# so a fresh setup with neither variable set takes one restart, not two, to
+# discover both. See webapp.py's _require_env for the fuller version of this.
+_missing = [n for n in ("LANTMATERIET_USERNAME", "LANTMATERIET_PASSWORD") if not os.environ.get(n)]
+if _missing:
+    raise RuntimeError("Missing required environment variable(s): " + ", ".join(_missing))
+
 username = os.environ["LANTMATERIET_USERNAME"]
 password = os.environ["LANTMATERIET_PASSWORD"]
 

@@ -78,6 +78,11 @@ python webapp.py
 `STRAVA_CLIENT_ID` isn't sensitive (it's part of the public OAuth authorize URL sent to the browser).
 `STRAVA_CLIENT_SECRET` is sensitive and is only ever used server-side to exchange/refresh tokens.
 
+Unlike `LANTMATERIET_USERNAME`/`LANTMATERIET_PASSWORD` (required — the server won't start without
+them), both Strava vars are optional: leave both unset and the map still works, just with the Strava
+button hidden. Setting only one of the two is always a mistake, though, so the server refuses to
+start in that case rather than fail on the first click.
+
 ### Setting up Strava secrets in a Claude Code sandbox
 
 Same `sbx secret set-custom` pattern as the Lantmäteriet credentials above, since

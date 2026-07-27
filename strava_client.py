@@ -28,6 +28,24 @@ STRAVA_TIMEOUT = (3.05, 20)
 CLIENT_ID = os.environ.get("STRAVA_CLIENT_ID")
 CLIENT_SECRET = os.environ.get("STRAVA_CLIENT_SECRET")
 
+# The Strava integration is optional -- the map works standalone. But
+# half-configured is always a mistake, so treat one-of-two as fatal rather
+# than limping to an opaque failure on the first button click (see
+# check_config below). ENABLED is public: webapp.py hides the Strava UI when
+# it's false, and 8_gate_tile_proxy_access uses it to decide whether the tile
+# gate is active at all -- a false value therefore means both "no Strava" AND
+# "open tile gate", not just a cosmetic toggle.
+ENABLED = bool(CLIENT_ID and CLIENT_SECRET)
+
+
+def check_config():
+    """Raise if Strava is partially configured. Called once at startup."""
+    if CLIENT_ID and not CLIENT_SECRET:
+        raise RuntimeError("STRAVA_CLIENT_ID is set but STRAVA_CLIENT_SECRET is missing")
+    if CLIENT_SECRET and not CLIENT_ID:
+        raise RuntimeError("STRAVA_CLIENT_SECRET is set but STRAVA_CLIENT_ID is missing")
+
+
 ACTIVITY_ID_RE = re.compile(r"(\d+)/?$")
 
 # Strava's latlng stream is recorded at up to 1Hz, tens of thousands of points

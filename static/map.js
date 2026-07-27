@@ -182,6 +182,7 @@ function buildActivityPopupHtml(props) {
   `;
 }
 
+let stravaControlEl = null; // whole control (button + both panels) -- hidden entirely if Strava isn't configured server-side
 let stravaPanelEl = null;
 let stravaStatusEl = null;
 let stravaListEl = null;
@@ -356,6 +357,7 @@ const StravaControl = L.Control.extend({
       onPasteUrlClick();
     });
 
+    stravaControlEl = container;
     stravaPanelEl = panel;
     stravaStatusEl = status;
     stravaListEl = list;
@@ -458,8 +460,16 @@ const StravaControl = L.Control.extend({
 
 map.addControl(new StravaControl());
 
+// available is false when the server has no Strava credentials configured
+// (see strava_client.ENABLED) -- hide the whole control rather than leave a
+// button that can only ever lead to a broken connect flow.
+fetch('/strava/status').then((r) => r.json()).then((status) => {
+  if (!status.available) stravaControlEl.style.display = 'none';
+});
+
 async function onStravaButtonToggle() {
   const status = await fetch('/strava/status').then((r) => r.json());
+  if (!status.available) return; // guards a race with the hide-check above
   if (!status.connected) {
     window.location.href = '/strava/connect';
     return;
@@ -544,6 +554,7 @@ async function onPasteUrlClick() {
 
 async function onAreaButtonToggle() {
   const status = await fetch('/strava/status').then((r) => r.json());
+  if (!status.available) return; // guards a race with the hide-check above
   if (!status.connected) {
     window.location.href = '/strava/connect';
     return;
