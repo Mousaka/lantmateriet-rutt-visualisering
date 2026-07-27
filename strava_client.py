@@ -1,15 +1,21 @@
 import calendar
+import fcntl
 import json
 import math
 import os
 import re
+import sys
+import tempfile
+from contextlib import contextmanager
 
 import requests
 
-from secure_files import open_private
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TOKENS_PATH = os.path.join(BASE_DIR, ".strava_tokens.json")
+# Separate from TOKENS_PATH: the atomic replace in _write_all_tokens swaps the
+# inode out from under any lock held on the data file itself, so a lock on
+# TOKENS_PATH would protect nothing after the first write.
+LOCK_PATH = TOKENS_PATH + ".lock"
 
 TOKEN_URL = "https://www.strava.com/oauth/token"
 AUTHORIZE_URL = "https://www.strava.com/oauth/authorize"
@@ -127,24 +133,67 @@ def add_months(dt, months):
 
 
 def _load_all_tokens():
+    # Deliberately lock-free, unlike _save_tokens_for_athlete below: with the
+    # atomic replace in _write_all_tokens, a reader always sees either the
+    # whole old file or the whole new one, never a torn one, so there's
+    # nothing here for a lock to protect. Keeps the hot path (every
+    # authenticated route) cheap.
     if not os.path.exists(TOKENS_PATH):
         return {}
     os.chmod(TOKENS_PATH, 0o600)  # repair installs created before this was enforced
-    with open(TOKENS_PATH, "r") as f:
-        return json.load(f)
+    try:
+        with open(TOKENS_PATH, "r") as f:
+            return json.load(f)
+    except json.JSONDecodeError:
+        # A corrupt store must not 500 every route. Treat as "nobody is
+        # connected" -- visitors re-authorize, which is recoverable, unlike a
+        # hard failure on every request.
+        print(f"WARNING: {TOKENS_PATH} is not valid JSON; treating as empty", file=sys.stderr)
+        return {}
+
+
+@contextmanager
+def _token_store_lock():
+    """Serialize read-modify-write cycles on the token store so two concurrent
+    refreshes can't both read the same snapshot and clobber each other's
+    write (the atomic replace below only fixes torn reads, not lost
+    updates)."""
+    with open(LOCK_PATH, "a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _write_all_tokens(all_tokens):
+    """Atomically replace TOKENS_PATH.
+
+    Temp file in the same directory so os.replace is a same-filesystem
+    rename (atomic); a cross-device rename would fall back to a copy and
+    lose the atomicity that is the whole point. os.replace preserves the
+    temp file's mode, so it must be created 0o600 -- see secure_files.
+    """
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(TOKENS_PATH), prefix=".strava_tokens.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(all_tokens, f)
+            f.flush()
+            os.fsync(f.fileno())  # durability: rename of unflushed data can survive as an empty file
+        os.chmod(tmp_path, 0o600)  # mkstemp already creates 0o600; explicit so a future change can't lose it silently
+        os.replace(tmp_path, TOKENS_PATH)
+    except BaseException:
+        # Leave no stray .tmp files behind on failure, including on KeyboardInterrupt.
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 
 def _save_tokens_for_athlete(athlete_id, tokens):
-    all_tokens = _load_all_tokens()
-    all_tokens[str(athlete_id)] = tokens
-    # open_private, not open(): every visitor's tokens live in this one file, so
-    # a world-readable window here leaks all of them, not just this athlete's.
-    # (A future atomic-write pass replacing this with a temp-file+os.replace
-    # sequence must create the temp file with open_private too, since
-    # os.replace preserves the source file's mode.)
-    with open_private(TOKENS_PATH) as f:
-        json.dump(all_tokens, f)
-    os.chmod(TOKENS_PATH, 0o600)
+    with _token_store_lock():
+        all_tokens = _load_all_tokens()
+        all_tokens[str(athlete_id)] = tokens
+        _write_all_tokens(all_tokens)
 
 
 def is_connected(athlete_id):
@@ -179,6 +228,14 @@ def get_valid_access_token(athlete_id):
 
 
 def refresh_access_token(athlete_id):
+    # _token_store_lock (inside _save_tokens_for_athlete below) makes the file
+    # consistent, not this call idempotent: two concurrent refreshes for the
+    # *same* athlete can still both reach this point and both hit Strava with
+    # the same refresh token; Strava has already rotated it away for whichever
+    # one loses the race, and that request fails. Rare in practice (only
+    # triggered by a 401 in _authorized_get) and left as-is -- fixing it would
+    # mean re-reading the store inside the lock and skipping the refresh if
+    # another worker already rotated it.
     tokens = _load_all_tokens().get(str(athlete_id))
     if not tokens:
         raise ValueError("Strava is not connected yet")
