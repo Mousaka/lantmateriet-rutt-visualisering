@@ -2,8 +2,6 @@
 
 import re
 
-import pytest
-
 BASE_URL = "http://localhost:5000"
 
 # Known failing tile, reported directly against the proxy.
