@@ -83,6 +83,16 @@ them), both Strava vars are optional: leave both unset and the map still works, 
 button hidden. Setting only one of the two is always a mistake, though, so the server refuses to
 start in that case rather than fail on the first click.
 
+`PUBLIC_BASE_URL` (default `http://localhost:5000`) is the base URL the server puts in the OAuth
+`redirect_uri` it sends to Strava — pinned to this config value rather than read from the request's
+`Host` header, so it can't be influenced by a client and stays correct behind a reverse proxy. Its
+host must match the Authorization Callback Domain above, or Strava rejects the flow before the
+consent screen even loads; a mismatch here is the single most common cause of OAuth setup failure.
+Override it whenever the browser reaches the app under a different host/port than the one it listens
+on — for example behind a reverse proxy, or in a sandbox published with `sbx ports --publish
+8080:5000`, where the browser sees `http://localhost:8080` even though the server itself still
+listens on port 5000, so `PUBLIC_BASE_URL=http://localhost:8080` is required.
+
 ### Setting up Strava secrets in a Claude Code sandbox
 
 Same `sbx secret set-custom` pattern as the Lantmäteriet credentials above, since
@@ -132,6 +142,14 @@ python3 -m pytest test_webapp_tiles.py -v --browser chromium
 
 The tests hit `http://localhost:5000` directly, so the server must already be running — they don't
 start it themselves.
+
+`test_strava_client.py`, by contrast, needs neither a running server nor a browser — it covers
+`strava_client.py`'s pure functions plus its network-calling paths (`requests-mock`'d), so it runs
+standalone:
+
+```bash
+python3 -m pytest test_strava_client.py -q
+```
 
 ## Developer environment with Claude Code (sbx)
 
