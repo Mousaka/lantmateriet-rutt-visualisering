@@ -11,14 +11,17 @@ pip install -r requirements.txt
 
 ## Running
 
-Activate the virtual environment first, then run the script:
+Activate the virtual environment first, then run the script, passing the GPX file to render:
 
 ```bash
 source .venv/bin/activate
-python render_gpx.py
+python render_gpx.py Helags__Lunndörren.gpx
 ```
 
-Output is saved as `gpx_kartsegment.png`.
+Output defaults to the input's name with a `.png` extension (e.g. `Helags__Lunndörren.png`), plus a
+lossless `.webp` copy alongside it. Use `-o` to pick a different output path, `-z` to change the
+WMTS zoom level, or `--no-webp` to skip the (slow, on a large image) WebP re-encode. See
+`python render_gpx.py --help` for the full list of options.
 
 ## Interactive web viewer
 
