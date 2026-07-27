@@ -4,8 +4,8 @@ import re
 
 BASE_URL = "http://localhost:5000"
 
-# Known failing tile, reported directly against the proxy.
-FAILING_TILE_PATH = "/tiles/16/35081/17931.png"
+# z16 is past the topowebb-ccby layer's max native zoom (15).
+OUT_OF_RANGE_TILE_PATH = "/tiles/16/35081/17931.png"
 
 MAX_NATIVE_ZOOM = 15
 
@@ -225,8 +225,17 @@ def test_tiles_dont_flash_grey_when_a_zoom_gesture_comes_to_rest(page):
     )
 
 
-def test_reported_failing_tile_directly(page):
-    response = page.request.get(f"{BASE_URL}{FAILING_TILE_PATH}")
-    assert response.status == 502, (
-        f"expected {FAILING_TILE_PATH} to reproduce the reported 502, got {response.status}"
+def test_out_of_range_tile_returns_no_content_not_a_gateway_error(page):
+    # z16 is past the topowebb-ccby layer's max native zoom (15). The frontend's
+    # maxNativeZoom clamp means this never happens in normal use; a direct hit
+    # should still say "no such tile" rather than claiming the proxy is broken.
+    response = page.request.get(f"{BASE_URL}{OUT_OF_RANGE_TILE_PATH}")
+    assert response.status == 204, (
+        f"expected 204 for an out-of-range tile, got {response.status}"
     )
+
+
+def test_in_range_tile_is_served(page):
+    response = page.request.get(f"{BASE_URL}/tiles/8/137/70.png")
+    assert response.status == 200
+    assert response.headers["content-type"] == "image/png"

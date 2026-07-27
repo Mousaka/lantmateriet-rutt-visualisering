@@ -18,6 +18,12 @@ SECRET_KEY_PATH = os.path.join(BASE_DIR, ".flask_secret_key")
 # queued, since the browser will re-request on the next pan.
 TILE_TIMEOUT = (3.05, 10)
 
+# Mirrors static/map.js's maxNativeZoom -- the topowebb-ccby layer's deepest
+# level. Kept in sync by hand; the frontend clamp is what prevents these
+# requests in normal use, this is the direct-hit backstop.
+MIN_TILE_ZOOM = 0
+MAX_NATIVE_ZOOM = 15
+
 app = Flask(__name__, static_folder="static", static_url_path="")
 
 
@@ -57,13 +63,27 @@ def tile(z, x, y):
     if os.path.exists(cache_path):
         return send_file(cache_path, mimetype="image/png", max_age=86400)
 
+    # Lantmäteriet's topowebb-ccby layer has no tiles past z15. Reject those
+    # here rather than round-tripping upstream to be told the same thing --
+    # cheaper, and it keeps "no such tile" distinguishable from "upstream is
+    # broken" below.
+    if not (MIN_TILE_ZOOM <= z <= MAX_NATIVE_ZOOM):
+        return Response(status=204)
+
     upstream_url = tile_url_template.format(z=z, x=x, y=y)
     try:
         resp = requests.get(upstream_url, auth=auth, timeout=TILE_TIMEOUT)
     except requests.exceptions.RequestException:
         abort(504)
+
+    if resp.status_code == 404:
+        return Response(status=204)  # upstream says this tile doesn't exist
+    if resp.status_code in (401, 403):
+        # Credential problem, not a tile problem -- must not be cached or
+        # mistaken for a missing tile.
+        abort(500)
     if resp.status_code != 200:
-        abort(502)
+        abort(502)  # genuinely a bad upstream response
 
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     with open(cache_path, "wb") as f:
