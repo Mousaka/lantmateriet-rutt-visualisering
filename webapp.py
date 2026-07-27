@@ -1,6 +1,7 @@
 import os
 import secrets
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import requests
 from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, session
@@ -67,6 +68,14 @@ username, password = _require_env("LANTMATERIET_USERNAME", "LANTMATERIET_PASSWOR
 strava_client.check_config()
 auth = HTTPBasicAuth(username, password)
 
+# Pinned rather than derived from request.url_root (i.e. the client-supplied
+# Host header) so the OAuth redirect target cannot vary per request, and so
+# it stays correct behind a reverse proxy.
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://localhost:5000").rstrip("/")
+_parsed_public_base_url = urlsplit(PUBLIC_BASE_URL)
+if _parsed_public_base_url.scheme not in ("http", "https") or not _parsed_public_base_url.netloc:
+    raise RuntimeError(f"PUBLIC_BASE_URL must be an absolute http(s) URL, got {PUBLIC_BASE_URL!r}")
+
 tile_url_template = get_tile_url(username, password)
 print(f"Resolved tile URL template: {tile_url_template}")
 
@@ -119,7 +128,7 @@ def strava_connect():
     state = secrets.token_urlsafe(16)
     session["strava_oauth_state"] = state
 
-    redirect_uri = request.url_root.rstrip("/") + "/strava/callback"
+    redirect_uri = f"{PUBLIC_BASE_URL}/strava/callback"
     params = {
         "client_id": strava_client.CLIENT_ID,
         "redirect_uri": redirect_uri,
