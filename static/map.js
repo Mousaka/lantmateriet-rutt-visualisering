@@ -318,7 +318,7 @@ const StravaControl = L.Control.extend({
     container.style.alignItems = 'flex-end';
 
     const button = L.DomUtil.create('button', 'strava-button', container);
-    button.textContent = 'Strava';
+    button.textContent = 'Activities';
     button.style.background = '#FC4C02';
     button.style.color = '#fff';
     button.style.border = 'none';
@@ -619,7 +619,8 @@ function renderActivityList(activities) {
     name.style.color = isSelected ? '#FC4C02' : '#222';
 
     const details = L.DomUtil.create('div', '', item);
-    details.textContent = `${activity.type} · ${activity.distance_km} km`;
+    details.textContent =
+      `${activity.type} · ${activity.distance_km} km · ${formatActivityDate(activity.start_date_local)}`;
     details.style.color = '#666';
     details.style.fontSize = '11px';
 
