@@ -32,18 +32,22 @@ MAX_ZOOM = 15
 # silently hammer Lantmäteriet for thousands of tiles before anyone notices.
 MAX_TILE_COUNT = 2000
 
-# Report every missing var at once rather than os.environ[...]'s fail-on-first,
-# so a fresh setup with neither variable set takes one restart, not two, to
-# discover both. See webapp.py's _require_env for the fuller version of this.
-_missing = [n for n in ("LANTMATERIET_USERNAME", "LANTMATERIET_PASSWORD") if not os.environ.get(n)]
-if _missing:
-    raise RuntimeError("Missing required environment variable(s): " + ", ".join(_missing))
-
-username = os.environ["LANTMATERIET_USERNAME"]
-password = os.environ["LANTMATERIET_PASSWORD"]
-
 # Persist tiles across runs so re-rendering doesn't re-download what's cached.
 ctx.set_cache_dir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".tile_cache"))
+
+
+def _require_credentials():
+    # Report every missing var at once rather than os.environ[...]'s fail-on-first,
+    # so a fresh setup with neither variable set takes one restart, not two, to
+    # discover both. See webapp.py's _require_env for the fuller version of this.
+    # Checked lazily from render_gpx() rather than at import time (as webapp.py
+    # does) -- this module is a one-shot CLI with an argparse --help path, and
+    # module-level os.environ access would raise before argparse gets a chance
+    # to run.
+    missing = [n for n in ("LANTMATERIET_USERNAME", "LANTMATERIET_PASSWORD") if not os.environ.get(n)]
+    if missing:
+        raise RuntimeError("Missing required environment variable(s): " + ", ".join(missing))
+    return os.environ["LANTMATERIET_USERNAME"], os.environ["LANTMATERIET_PASSWORD"]
 
 
 @contextlib.contextmanager
@@ -158,6 +162,10 @@ def render_gpx(
             f"(limit {MAX_TILE_COUNT}). Check the GPX for stray far-away points, "
             "or pass a lower zoom."
         )
+
+    # Resolved here, right before the first network call -- any earlier and a
+    # missing-credential failure would leave the matplotlib figure below open.
+    username, password = _require_credentials()
 
     aspect = (maxy - miny) / (maxx - minx)
     if aspect <= 1:
