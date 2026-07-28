@@ -180,6 +180,15 @@ function buildActivityPopupHtml(props) {
   const distance = props.distance_km != null ? `${props.distance_km} km` : 'Unknown';
   const duration = formatDuration(props.moving_time_s);
   const elevation = props.elevation_gain_m != null ? `${props.elevation_gain_m} m` : 'Unknown';
+  // A plain https link -- Strava's site supports iOS/Android Universal
+  // Links, so a direct tap opens the Strava app if it's installed and the
+  // web page otherwise, with no JS involved. A custom-scheme + JS fallback
+  // was tried and reverted: Apple gives no success/failure signal for a
+  // custom-scheme navigation, so the fallback timer can't reliably tell
+  // "app opened" from "app not installed" and ends up opening both.
+  const stravaLink = props.id != null
+    ? `<div style="margin-top: 4px;"><a href="https://www.strava.com/activities/${encodeURIComponent(props.id)}" target="_blank" rel="noopener noreferrer">View on Strava</a></div>`
+    : '';
 
   return `
     <div style="font-family: sans-serif; font-size: 12px; min-width: 150px;">
@@ -188,6 +197,7 @@ function buildActivityPopupHtml(props) {
       <div>Distance: ${distance}</div>
       <div>Duration: ${duration}</div>
       <div>Elevation gain: ${elevation}</div>
+      ${stravaLink}
     </div>
   `;
 }
