@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, timezone
 
 import pytest
@@ -10,6 +11,7 @@ from strava_client import (
     _polyline_intersects_bounds,
     _simplify,
     add_months,
+    check_config,
     parse_activity_id,
 )
 
@@ -87,6 +89,32 @@ def test_add_months_clamps_day_for_shorter_target_month():
     assert add_months(dt, 1) == datetime(2026, 2, 28, tzinfo=timezone.utc)
 
 
+def test_check_config_is_a_noop_when_both_unset(monkeypatch):
+    monkeypatch.setattr(strava_client, "CLIENT_ID", None)
+    monkeypatch.setattr(strava_client, "CLIENT_SECRET", None)
+    check_config()
+
+
+def test_check_config_is_a_noop_when_both_set(monkeypatch):
+    monkeypatch.setattr(strava_client, "CLIENT_ID", "test-id")
+    monkeypatch.setattr(strava_client, "CLIENT_SECRET", "test-secret")
+    check_config()
+
+
+def test_check_config_raises_when_only_client_id_is_set(monkeypatch):
+    monkeypatch.setattr(strava_client, "CLIENT_ID", "test-id")
+    monkeypatch.setattr(strava_client, "CLIENT_SECRET", None)
+    with pytest.raises(RuntimeError, match="STRAVA_CLIENT_SECRET"):
+        check_config()
+
+
+def test_check_config_raises_when_only_client_secret_is_set(monkeypatch):
+    monkeypatch.setattr(strava_client, "CLIENT_ID", None)
+    monkeypatch.setattr(strava_client, "CLIENT_SECRET", "test-secret")
+    with pytest.raises(RuntimeError, match="STRAVA_CLIENT_ID"):
+        check_config()
+
+
 @pytest.fixture
 def token_store(tmp_path, monkeypatch):
     """Point strava_client at a throwaway token file.
@@ -100,6 +128,7 @@ def token_store(tmp_path, monkeypatch):
         monkeypatch.setattr(strava_client, "LOCK_PATH", str(path) + ".lock")
     monkeypatch.setattr(strava_client, "CLIENT_ID", "test-id")
     monkeypatch.setattr(strava_client, "CLIENT_SECRET", "test-secret")
+    monkeypatch.setattr(strava_client, "_tokens_cache", (None, None, None))
 
     def seed(athlete_id, **tokens):
         path.write_text(json.dumps({str(athlete_id): {
@@ -107,6 +136,37 @@ def token_store(tmp_path, monkeypatch):
         }}))
 
     return seed, path
+
+
+def test_load_all_tokens_serves_a_cache_hit_without_rereading_the_file(token_store):
+    seed, path = token_store
+    seed(42)
+
+    first = strava_client._load_all_tokens()
+    # Overwrite the file's *content* without touching its mtime, so a
+    # correct cache hit still returns the pre-overwrite data.
+    stat = os.stat(path)
+    path.write_text(json.dumps({"999": {"access_token": "at-injected"}}))
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    second = strava_client._load_all_tokens()
+
+    assert second == first
+    assert "999" not in second
+
+
+def test_load_all_tokens_invalidates_the_cache_when_the_file_changes(token_store):
+    seed, path = token_store
+    seed(42)
+
+    strava_client._load_all_tokens()
+    strava_client._save_tokens_for_athlete(43, {
+        "access_token": "at-43", "refresh_token": "rt-43", "expires_at": 0,
+    })
+
+    tokens = strava_client._load_all_tokens()
+
+    assert set(tokens) == {"42", "43"}
 
 
 def test_authorized_get_refreshes_once_and_retries_on_401(requests_mock, token_store):
@@ -162,7 +222,20 @@ def test_authorized_get_turns_a_timeout_into_a_user_facing_valueerror(requests_m
         exc=requests.exceptions.ConnectTimeout,
     )
 
-    with pytest.raises(ValueError, match="did not respond in time"):
+    with pytest.raises(ValueError, match="not reachable"):
+        strava_client._authorized_get(42, "/athlete/activities")
+
+
+def test_authorized_get_turns_a_connection_error_into_a_user_facing_valueerror(requests_mock, token_store):
+    seed, _ = token_store
+    seed(42)
+
+    requests_mock.get(
+        f"{strava_client.API_BASE}/athlete/activities",
+        exc=requests.exceptions.ConnectionError,
+    )
+
+    with pytest.raises(ValueError, match="not reachable"):
         strava_client._authorized_get(42, "/athlete/activities")
 
 

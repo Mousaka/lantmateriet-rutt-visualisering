@@ -150,24 +150,43 @@ def add_months(dt, months):
     return dt.replace(year=year, month=month, day=day)
 
 
+_tokens_cache = (None, None, None)  # (path, mtime_ns, parsed dict) of the last successful read
+
+
 def _load_all_tokens():
     # Deliberately lock-free, unlike _save_tokens_for_athlete below: with the
     # atomic replace in _write_all_tokens, a reader always sees either the
     # whole old file or the whole new one, never a torn one, so there's
     # nothing here for a lock to protect. Keeps the hot path (every
     # authenticated route) cheap.
+    global _tokens_cache
+
     if not os.path.exists(TOKENS_PATH):
+        _tokens_cache = (None, None, None)
         return {}
+
+    # os.replace (the only way TOKENS_PATH is ever written) always changes
+    # the destination's mtime, so a cache keyed on it is invalidated by every
+    # write -- no staleness window beyond "the write already landed". Keyed
+    # on the path too, since tests repoint TOKENS_PATH at a fresh tmp file.
+    mtime_ns = os.stat(TOKENS_PATH).st_mtime_ns
+    cached_path, cached_mtime_ns, cached_tokens = _tokens_cache
+    if cached_path == TOKENS_PATH and cached_mtime_ns == mtime_ns:
+        return cached_tokens
+
     os.chmod(TOKENS_PATH, 0o600)  # repair installs created before this was enforced
     try:
         with open(TOKENS_PATH, "r") as f:
-            return json.load(f)
+            tokens = json.load(f)
     except json.JSONDecodeError:
         # A corrupt store must not 500 every route. Treat as "nobody is
         # connected" -- visitors re-authorize, which is recoverable, unlike a
         # hard failure on every request.
         print(f"WARNING: {TOKENS_PATH} is not valid JSON; treating as empty", file=sys.stderr)
-        return {}
+        tokens = {}
+
+    _tokens_cache = (TOKENS_PATH, mtime_ns, tokens)
+    return tokens
 
 
 @contextmanager
@@ -305,8 +324,8 @@ def _authorized_get(athlete_id, path, params=None):
                 headers={"Authorization": f"Bearer {access_token}"},
                 timeout=STRAVA_TIMEOUT,
             )
-    except requests.exceptions.Timeout:
-        raise ValueError("Strava did not respond in time -- please try again")
+    except requests.exceptions.RequestException:
+        raise ValueError("Strava is not reachable right now -- please try again")
 
     return resp
 
