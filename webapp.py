@@ -98,7 +98,7 @@ auth = HTTPBasicAuth(username, password)
 # Pinned rather than derived from request.url_root (i.e. the client-supplied
 # Host header) so the OAuth redirect target cannot vary per request, and so
 # it stays correct behind a reverse proxy.
-PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://localhost:5000").rstrip("/")
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://localhost:8080").rstrip("/")
 _parsed_public_base_url = urlsplit(PUBLIC_BASE_URL)
 if _parsed_public_base_url.scheme not in ("http", "https") or not _parsed_public_base_url.netloc:
     raise RuntimeError(f"PUBLIC_BASE_URL must be an absolute http(s) URL, got {PUBLIC_BASE_URL!r}")
@@ -318,18 +318,22 @@ if __name__ == "__main__":
     # slip debug=True in alongside it -- Werkzeug's debugger is remote code
     # execution.
     if os.environ.get("FLASK_DEV") == "1":
-        app.run(host="::", port=5000, debug=False, use_reloader=True, threaded=True)
+        app.run(host="::", port=8080, debug=False, use_reloader=True, threaded=True)
     else:
         from waitress import serve
 
-        # Two explicit listeners, not just "[::]:5000": unlike Werkzeug's
+        # Two explicit listeners, not just "[::]:8080": unlike Werkzeug's
         # host="::", waitress's IPv6 wildcard listener sets IPV6_V6ONLY, so it
         # refuses IPv4 connections instead of accepting them as v4-mapped --
-        # verified against this sandbox, where a plain "[::]:5000" listener
-        # left 127.0.0.1 connection-refused. The explicit 0.0.0.0:5000 is what
+        # verified against this sandbox, where a plain "[::]:8080" listener
+        # left 127.0.0.1 connection-refused. The explicit 0.0.0.0:8080 is what
         # sbx ports needs for IPv4 clients.
+        #
+        # Port 8080, not the Flask-conventional 5000: on macOS, AirPlay
+        # Receiver squats on 5000 by default, so publishing host port 5000
+        # either fails or silently hits AirPlay instead of this app.
         #
         # waitress rather than app.run(): the dev server is single-request-at-a-
         # time by default, so one slow upstream tile fetch blocks every visitor.
         # threads=8 comfortably covers the 6-8 tile requests a single pan fires.
-        serve(app, listen="[::]:5000 0.0.0.0:5000", threads=8)
+        serve(app, listen="[::]:8080 0.0.0.0:8080", threads=8)

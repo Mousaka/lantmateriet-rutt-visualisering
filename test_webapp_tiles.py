@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-BASE_URL = "http://localhost:5000"
+BASE_URL = "http://localhost:8080"
 
 # The gate tests below need a server started WITH Strava configured, which is
 # the opposite of every other test in this file (see the module docstring in
