@@ -266,6 +266,7 @@ function addStravaRoute(activityId, geojson, { fit = true } = {}) {
   const layer = L.featureGroup([selectedOutline, visibleLine, hitLine]).addTo(map);
   trackZoomSyncedLayer(layer);
   selectedActivities.set(String(activityId), layer);
+  syncActivitiesUrlParam();
   if (fit) fitToSelectedRoutes();
 }
 
@@ -277,7 +278,24 @@ function removeStravaRoute(activityId) {
   zoomSyncedLayers.delete(layer);
   map.removeLayer(layer);
   selectedActivities.delete(key);
+  syncActivitiesUrlParam();
   fitToSelectedRoutes();
+}
+
+// Keeps the `activities` URL query param mirroring selectedActivities' keys,
+// so reloading the page (see loadActivitiesFromUrl below) redraws the same
+// set. addStravaRoute/removeStravaRoute are the only places selectedActivities
+// is mutated, so syncing here covers every path that adds or removes a route
+// (top-10 click, paste, area search, area clear).
+function syncActivitiesUrlParam() {
+  const url = new URL(window.location.href);
+  const ids = [...selectedActivities.keys()];
+  if (ids.length > 0) {
+    url.searchParams.set('activities', ids.join(','));
+  } else {
+    url.searchParams.delete('activities');
+  }
+  window.history.replaceState(null, '', url);
 }
 
 // Re-renders the activity list from cache so checkmarks reflect current
@@ -300,11 +318,11 @@ function mergeIntoActivitiesCache(newActivities) {
   activitiesCache = sortActivitiesByDateDesc([...byId.values()]);
 }
 
-async function fetchAndAddRoute(input, { fit = true } = {}) {
+async function fetchAndAddRoute(input, { fit = true, silent = false } = {}) {
   const resp = await fetch(`/strava/activity?input=${encodeURIComponent(input)}`);
   const body = await resp.json();
   if (!resp.ok) {
-    alert(body.error || 'Failed to load that Strava activity.');
+    if (!silent) alert(body.error || 'Failed to load that Strava activity.');
     return;
   }
 
@@ -569,7 +587,30 @@ function onTileError() {
     .finally(() => { gateRecoveryInFlight = false; });
 }
 
-fetch('/strava/status').then((r) => r.json()).then(applyStravaStatus);
+// Restores the routes named in the `activities` URL param (written by
+// syncActivitiesUrlParam) on load, so a refresh -- or sharing/bookmarking the
+// URL -- shows the same activities. Failures are logged rather than alerted:
+// unlike a user-initiated paste, a since-deleted or stale ID baked into a URL
+// shouldn't pop a dialog on every load.
+async function loadActivitiesFromUrl() {
+  const raw = new URLSearchParams(window.location.search).get('activities');
+  if (!raw) return;
+
+  const ids = raw.split(',').map((id) => id.trim()).filter(Boolean);
+  await Promise.all(ids.map(async (id) => {
+    try {
+      await fetchAndAddRoute(id, { fit: false, silent: true });
+    } catch (err) {
+      console.warn(`Failed to restore activity ${id} from URL:`, err);
+    }
+  }));
+  fitToSelectedRoutes();
+}
+
+fetch('/strava/status').then((r) => r.json()).then((status) => {
+  applyStravaStatus(status);
+  if (status.available && status.connected) loadActivitiesFromUrl();
+});
 
 async function onStravaButtonToggle() {
   const status = await fetch('/strava/status').then((r) => r.json());
