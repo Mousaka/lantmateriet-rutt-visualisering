@@ -372,9 +372,63 @@ def fetch_activity_route(athlete_id, activity_id):
             "moving_time_s": details.get("moving_time", 0),
             "elevation_gain_m": round(details.get("total_elevation_gain", 0)),
             "start_date_local": details.get("start_date_local"),
+            "total_photo_count": details.get("total_photo_count", 0),
         },
         "geometry": {"type": "LineString", "coordinates": coords},
     }
+
+
+# Strava's public API reference no longer documents a photos endpoint (only a
+# single "primary" photo summary on the activity-detail response), but this
+# endpoint is still live and still returns the full geotagged gallery --
+# verified directly against a real connected account. `size` takes exactly one
+# integer (a comma-separated list silently returns just the first size), so
+# one constant has to serve both the small marker thumbnail (CSS-cropped down)
+# and the larger dialog image, since fetching twice would double the Strava
+# API calls spent per route click.
+PHOTO_SIZE = 600
+
+
+def fetch_activity_photos(athlete_id, activity_id, size=PHOTO_SIZE):
+    """Return this activity's geotagged photos as
+    [{"id", "lat", "lon", "url", "caption"}, ...], newest-to-Strava order.
+
+    Photos without their own GPS `location` (old uploads, Instagram-sourced)
+    are dropped -- v1 shows only photos Strava can place directly, no
+    time-stream interpolation.
+    """
+    resp = _authorized_get(
+        athlete_id,
+        f"/activities/{activity_id}/photos",
+        {"size": size, "photo_sources": "true"},
+    )
+
+    if resp.status_code == 404:
+        raise ValueError(f"Activity {activity_id} was not found (or isn't yours)")
+    if resp.status_code in (401, 403):
+        raise ValueError(f"Not authorized to read activity {activity_id} (private activity or missing scope?)")
+    if resp.status_code == 429:
+        raise ValueError("Strava rate limit reached -- please wait a few minutes and try again")
+    resp.raise_for_status()
+
+    result = []
+    for photo in resp.json():
+        location = photo.get("location")
+        if not location or len(location) != 2:
+            continue
+        url = (photo.get("urls") or {}).get(str(size))
+        if not url:
+            # Defensive only -- shouldn't happen given a single requested
+            # size, but a malformed entry must not break the whole gallery.
+            continue
+        result.append({
+            "id": photo.get("unique_id"),
+            "lat": location[0],
+            "lon": location[1],
+            "url": url,
+            "caption": photo.get("caption") or "",
+        })
+    return result
 
 
 def fetch_recent_activities(athlete_id, count=10):

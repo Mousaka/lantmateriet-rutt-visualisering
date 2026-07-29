@@ -106,6 +106,18 @@ let selectedActivities = new Map();
 let activitiesCache = null; // null = not yet fetched, or last fetch failed
 let panelExpanded = false;
 
+// Photo thumbnails follow the same single-at-a-time rule as the info popup
+// itself (Leaflet auto-closes a route's popup when another route's popup
+// opens): only the route whose popup is currently open shows its photos.
+// Photos are still fetched lazily (on first popupopen) and cached per
+// activity so toggling the same route's popup again doesn't re-fetch.
+// activityId(string) -> photo array, or absent if never fetched / a previous
+// attempt failed and is eligible for retry.
+let activityPhotosCache = new Map();
+let currentPhotoLayer = null; // the one L.LayerGroup currently on the map, if any
+let currentPhotoRouteKey = null; // which activity currentPhotoLayer belongs to
+const PHOTO_MARKER_SIZE = 40; // px
+
 // IDs from the most recent "Area activities" search, so "Clear" undoes only
 // those matches, not anything selected another way.
 let lastAreaMatchIds = [];
@@ -252,8 +264,14 @@ function addStravaRoute(activityId, geojson, { fit = true } = {}) {
   });
   hitLine.on('mouseover', () => visibleLine.setStyle({ color: STRAVA_HOVER_COLOR }));
   hitLine.on('mouseout', () => visibleLine.setStyle({ color: STRAVA_COLOR }));
-  hitLine.on('popupopen', () => selectedOutline.setStyle({ opacity: 1 }));
-  hitLine.on('popupclose', () => selectedOutline.setStyle({ opacity: 0 }));
+  hitLine.on('popupopen', () => {
+    selectedOutline.setStyle({ opacity: 1 });
+    showActivityPhotos(activityId, geojson.properties || {});
+  });
+  hitLine.on('popupclose', () => {
+    selectedOutline.setStyle({ opacity: 0 });
+    hidePhotosForRoute(activityId);
+  });
   hitLine.bindPopup(buildActivityPopupHtml(geojson.properties || {}));
   // A click anywhere in the padding opens the popup at the exact clicked
   // pixel, pointing its tip off to the side when the click landed off the
@@ -278,6 +296,10 @@ function removeStravaRoute(activityId) {
   zoomSyncedLayers.delete(layer);
   map.removeLayer(layer);
   selectedActivities.delete(key);
+
+  activityPhotosCache.delete(key);
+  hidePhotosForRoute(activityId);
+
   syncActivitiesUrlParam();
   fitToSelectedRoutes();
 }
@@ -331,6 +353,81 @@ async function fetchAndAddRoute(input, { fit = true, silent = false } = {}) {
 
   addStravaRoute(activityId, body, { fit });
   refreshActivityListSelection();
+}
+
+// Shows this route's photo thumbnails, fetching them first if not already
+// cached. Only one route's thumbnails are ever on the map at once -- opening
+// this route's popup always tears down whatever the previously-open popup's
+// route was showing (see the popupopen/popupclose wiring in addStravaRoute).
+async function showActivityPhotos(activityId, routeProperties) {
+  const key = String(activityId);
+  currentPhotoRouteKey = key;
+  if (currentPhotoLayer) {
+    map.removeLayer(currentPhotoLayer);
+    currentPhotoLayer = null;
+  }
+
+  let photos = activityPhotosCache.get(key);
+  if (photos === undefined) {
+    if (routeProperties.total_photo_count === 0) {
+      photos = [];
+    } else {
+      try {
+        const resp = await fetch(`/strava/activity/${encodeURIComponent(activityId)}/photos`);
+        const body = await resp.json();
+        if (!resp.ok) {
+          console.warn(`Failed to load photos for activity ${activityId}:`, body.error);
+          return; // leave uncached so the next popupopen retries
+        }
+        photos = body.photos;
+      } catch (err) {
+        console.warn(`Failed to load photos for activity ${activityId}:`, err);
+        return;
+      }
+    }
+    activityPhotosCache.set(key, photos);
+  }
+
+  // The popup may have closed, or a different route's popup opened, while
+  // the fetch above was in flight.
+  if (currentPhotoRouteKey !== key) return;
+
+  currentPhotoLayer = L.layerGroup(photos.map(buildPhotoMarker)).addTo(map);
+}
+
+// No-op if a different route's popup has since taken over (its popupopen
+// already tore this one's thumbnails down), so a stale popupclose can't
+// clear thumbnails that belong to whatever opened after it.
+function hidePhotosForRoute(activityId) {
+  const key = String(activityId);
+  if (currentPhotoRouteKey !== key) return;
+  if (currentPhotoLayer) {
+    map.removeLayer(currentPhotoLayer);
+    currentPhotoLayer = null;
+  }
+  currentPhotoRouteKey = null;
+}
+
+function buildPhotoMarker(photo) {
+  const icon = L.divIcon({
+    className: 'strava-photo-marker',
+    html: `<img src="${escapeHtml(photo.url)}" alt="${escapeHtml(photo.caption || 'Activity photo')}">`,
+    iconSize: [PHOTO_MARKER_SIZE, PHOTO_MARKER_SIZE],
+    iconAnchor: [PHOTO_MARKER_SIZE / 2, PHOTO_MARKER_SIZE / 2],
+  });
+  const marker = L.marker([photo.lat, photo.lon], { icon, keyboard: false });
+  // Leaflet's Map synthesizes a 'preclick' event (used to close the open
+  // popup via closePopupOnClick) and dispatches it to this marker BEFORE the
+  // real 'click' event -- so stopping propagation in the 'click' handler
+  // itself is too late: by then the popup has already closed, tearing this
+  // very marker off the map (via hidePhotosForRoute) before its own 'click'
+  // listener can run. Stopping it on 'preclick' instead -- the same idiom
+  // Leaflet's own Popup class uses internally for non-Path popup sources --
+  // keeps the marker (and the route's popup) alive long enough to open the
+  // dialog on the subsequent 'click'.
+  marker.on('preclick', L.DomEvent.stopPropagation);
+  marker.on('click', () => openPhotoDialog(photo));
+  return marker;
 }
 
 const StravaControl = L.Control.extend({
@@ -555,6 +652,46 @@ function hideTileGateOverlay() {
   if (!tileGateOverlayEl) return;
   tileGateOverlayEl.remove();
   tileGateOverlayEl = null;
+}
+
+let photoDialogOverlayEl = null;
+
+// Full photo view for a clicked thumbnail marker: a fixed backdrop + centered
+// card, full-screen on narrow viewports (see static/style.css's media query).
+// Closes via the X button or a click on the backdrop itself.
+function openPhotoDialog(photo) {
+  closePhotoDialog(); // only one dialog open at a time
+
+  const overlay = L.DomUtil.create('div', 'photo-dialog-overlay', document.body);
+  overlay.style.position = 'fixed';
+  overlay.style.inset = '0';
+  overlay.style.display = 'flex';
+  overlay.style.alignItems = 'center';
+  overlay.style.justifyContent = 'center';
+  overlay.style.background = 'rgba(0, 0, 0, 0.8)';
+  overlay.style.zIndex = '2100'; // above the tile-gate overlay's 2000, though the two shouldn't coexist
+  L.DomEvent.on(overlay, 'click', (e) => {
+    if (e.target === overlay) closePhotoDialog(); // clicks on the card/image itself must not close it
+  });
+
+  const card = L.DomUtil.create('div', 'photo-dialog-card', overlay);
+
+  const closeButton = L.DomUtil.create('button', 'photo-dialog-close', card);
+  closeButton.textContent = '×';
+  closeButton.setAttribute('aria-label', 'Close');
+  L.DomEvent.on(closeButton, 'click', closePhotoDialog);
+
+  const img = L.DomUtil.create('img', 'photo-dialog-image', card);
+  img.src = photo.url;
+  img.alt = photo.caption || 'Activity photo';
+
+  photoDialogOverlayEl = overlay;
+}
+
+function closePhotoDialog() {
+  if (!photoDialogOverlayEl) return;
+  photoDialogOverlayEl.remove();
+  photoDialogOverlayEl = null;
 }
 
 // Single source of truth for what /strava/status implies about the map: hide

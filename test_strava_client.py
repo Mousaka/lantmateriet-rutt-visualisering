@@ -12,6 +12,7 @@ from strava_client import (
     _simplify,
     add_months,
     check_config,
+    fetch_activity_photos,
     parse_activity_id,
 )
 
@@ -339,6 +340,7 @@ def test_fetch_activity_route_happy_path(requests_mock, token_store):
     assert feature["properties"]["distance_km"] == pytest.approx(5.4)
     assert feature["properties"]["moving_time_s"] == 1800
     assert feature["properties"]["elevation_gain_m"] == 42
+    assert feature["properties"]["total_photo_count"] == 0
     assert feature["geometry"]["type"] == "LineString"
     # Straight-ish line at RDP tolerance simplifies down to endpoints only.
     assert feature["geometry"]["coordinates"] == [[12.5, 63.0], [12.5, 63.0009]]
@@ -392,6 +394,85 @@ def test_fetch_activity_route_detail_429_raises_instead_of_zeroed_feature(reques
 
     with pytest.raises(ValueError, match="rate limit"):
         strava_client.fetch_activity_route(42, "555")
+
+
+def test_fetch_activity_photos_filters_photos_without_location(requests_mock, token_store):
+    seed, _ = token_store
+    seed(42)
+    requests_mock.get(f"{strava_client.API_BASE}/activities/555/photos", json=[
+        {
+            "unique_id": "with-location", "caption": "Summit", "location": [63.1, 12.6],
+            "urls": {"600": "https://cdn.example/with-location.jpg"},
+        },
+        {
+            "unique_id": "no-location", "caption": "No GPS", "location": None,
+            "urls": {"600": "https://cdn.example/no-location.jpg"},
+        },
+    ])
+
+    photos = fetch_activity_photos(42, "555")
+
+    assert photos == [{
+        "id": "with-location",
+        "lat": 63.1,
+        "lon": 12.6,
+        "url": "https://cdn.example/with-location.jpg",
+        "caption": "Summit",
+    }]
+
+
+def test_fetch_activity_photos_sends_expected_params(requests_mock, token_store):
+    seed, _ = token_store
+    seed(42)
+    requests_mock.get(f"{strava_client.API_BASE}/activities/555/photos", json=[])
+
+    fetch_activity_photos(42, "555")
+
+    sent = requests_mock.request_history[0]
+    assert sent.qs["size"] == ["600"]
+    assert sent.qs["photo_sources"] == ["true"]
+
+
+def test_fetch_activity_photos_empty_list_returns_empty_list(requests_mock, token_store):
+    seed, _ = token_store
+    seed(42)
+    requests_mock.get(f"{strava_client.API_BASE}/activities/555/photos", json=[])
+
+    assert fetch_activity_photos(42, "555") == []
+
+
+def test_fetch_activity_photos_404_raises_not_found(requests_mock, token_store):
+    seed, _ = token_store
+    seed(42)
+    requests_mock.get(f"{strava_client.API_BASE}/activities/555/photos", status_code=404, json={})
+
+    with pytest.raises(ValueError, match="was not found"):
+        fetch_activity_photos(42, "555")
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_fetch_activity_photos_401_403_raises_not_authorized(requests_mock, token_store, status_code):
+    seed, _ = token_store
+    seed(42)
+    requests_mock.get(
+        f"{strava_client.API_BASE}/activities/555/photos",
+        [{"status_code": status_code, "json": {}}, {"status_code": status_code, "json": {}}],
+    )
+    requests_mock.post(strava_client.TOKEN_URL, json={
+        "access_token": "at-new", "refresh_token": "rt-new", "expires_at": 9999999999,
+    })
+
+    with pytest.raises(ValueError, match="Not authorized"):
+        fetch_activity_photos(42, "555")
+
+
+def test_fetch_activity_photos_429_raises_rate_limit(requests_mock, token_store):
+    seed, _ = token_store
+    seed(42)
+    requests_mock.get(f"{strava_client.API_BASE}/activities/555/photos", status_code=429, json={})
+
+    with pytest.raises(ValueError, match="rate limit"):
+        fetch_activity_photos(42, "555")
 
 
 def test_fetch_recent_activities_429_raises_rate_limit_error(requests_mock, token_store):

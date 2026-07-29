@@ -268,6 +268,20 @@ def strava_activity():
     return jsonify(geojson)
 
 
+@app.route("/strava/activity/<int:activity_id>/photos")
+def strava_activity_photos(activity_id):
+    athlete_id = session.get("strava_athlete_id")
+    if not strava_client.is_connected(athlete_id):
+        return jsonify({"error": "Connect to Strava first"}), 400
+
+    try:
+        photos = strava_client.fetch_activity_photos(athlete_id, activity_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    return jsonify({"photos": photos})
+
+
 @app.route("/strava/activities")
 def strava_activities():
     athlete_id = session.get("strava_athlete_id")
