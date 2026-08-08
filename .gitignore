@@ -20,6 +20,9 @@ __pycache__/
 .strava_tokens.json.lock
 .flask_secret_key
 
+# Local/deploy environment variables
+.env
+
 # Build
 dist/
 build/

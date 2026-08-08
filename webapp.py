@@ -49,6 +49,14 @@ def _get_or_create_secret_key():
 # each visitor can only fetch their own activities.
 app.secret_key = _get_or_create_secret_key()
 
+# Pinned rather than derived from request.url_root (i.e. the client-supplied
+# Host header) so the OAuth redirect target cannot vary per request, and so
+# it stays correct behind a reverse proxy.
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://localhost:8080").rstrip("/")
+_parsed_public_base_url = urlsplit(PUBLIC_BASE_URL)
+if _parsed_public_base_url.scheme not in ("http", "https") or not _parsed_public_base_url.netloc:
+    raise RuntimeError(f"PUBLIC_BASE_URL must be an absolute http(s) URL, got {PUBLIC_BASE_URL!r}")
+
 # The session cookie is now the sole tile credential (see require_tile_access
 # below), so it needs hardening even though it was previously just a login
 # convenience.
@@ -57,8 +65,11 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",  # Lax, not Strict: /strava/callback is a cross-site
                                      # top-level GET and needs the cookie to survive it,
                                      # or the OAuth state check below breaks
-    SESSION_COOKIE_SECURE=False,    # localhost / sbx ports only -- True would break login
-                                     # entirely over http. Revisit if TLS is ever added.
+    # Derived from PUBLIC_BASE_URL rather than hardcoded: True would stop the
+    # browser sending the cookie at all over plain http (breaking local/sbx
+    # testing), while a deployment with an https PUBLIC_BASE_URL should get
+    # the Secure flag automatically.
+    SESSION_COOKIE_SECURE=(_parsed_public_base_url.scheme == "https"),
 )
 app.permanent_session_lifetime = timedelta(days=30)
 
@@ -94,14 +105,6 @@ def _require_env(*names):
 username, password = _require_env("LANTMATERIET_USERNAME", "LANTMATERIET_PASSWORD")
 strava_client.check_config()
 auth = HTTPBasicAuth(username, password)
-
-# Pinned rather than derived from request.url_root (i.e. the client-supplied
-# Host header) so the OAuth redirect target cannot vary per request, and so
-# it stays correct behind a reverse proxy.
-PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://localhost:8080").rstrip("/")
-_parsed_public_base_url = urlsplit(PUBLIC_BASE_URL)
-if _parsed_public_base_url.scheme not in ("http", "https") or not _parsed_public_base_url.netloc:
-    raise RuntimeError(f"PUBLIC_BASE_URL must be an absolute http(s) URL, got {PUBLIC_BASE_URL!r}")
 
 tile_url_template = get_tile_url(username, password)
 print(f"Resolved tile URL template: {tile_url_template}")
@@ -327,26 +330,31 @@ def strava_activities_in_area():
 
 
 if __name__ == "__main__":
+    # PORT is honored for hosts like Render that assign the listen port
+    # dynamically; everything else (sbx ports, plain local runs) keeps
+    # relying on the 5001 default described below.
+    port = int(os.environ.get("PORT", 5001))
+
     # FLASK_DEV=1 for auto-reload while editing. Never in a shared deployment:
     # use_reloader also implies the app runs in a subprocess, and it's easy to
     # slip debug=True in alongside it -- Werkzeug's debugger is remote code
     # execution.
     if os.environ.get("FLASK_DEV") == "1":
-        app.run(host="::", port=5001, debug=False, use_reloader=True, threaded=True)
+        app.run(host="::", port=port, debug=False, use_reloader=True, threaded=True)
     else:
         from waitress import serve
 
-        # Two explicit listeners, not just "[::]:5001": unlike Werkzeug's
+        # Two explicit listeners, not just "[::]:<port>": unlike Werkzeug's
         # host="::", waitress's IPv6 wildcard listener sets IPV6_V6ONLY, so it
         # refuses IPv4 connections instead of accepting them as v4-mapped --
         # verified against this sandbox, where a plain "[::]:5001" listener
-        # left ********* connection-refused. The explicit *******:5001 is what
-        # sbx ports needs for IPv4 clients.
+        # left ********* connection-refused. The explicit *******:<port> is
+        # what sbx ports needs for IPv4 clients.
         #
-        # Port 5001, not 5000: on macOS, ControlCenter's AirPlay Receiver
-        # listens on 5000 by default, so binding there either fails outright or
-        # silently loses requests to it. 5001 keeps a plain local `python
-        # webapp.py` working without touching System Settings.
+        # Port 5001, not 5000, is the default: on macOS, ControlCenter's
+        # AirPlay Receiver listens on 5000 by default, so binding there either
+        # fails outright or silently loses requests to it. 5001 keeps a plain
+        # local `python webapp.py` working without touching System Settings.
         #
         # PUBLIC_BASE_URL is independent of this and still defaults to
         # http://localhost:8080 (the host-facing port an `sbx ports` mapping
@@ -358,4 +366,4 @@ if __name__ == "__main__":
         # waitress rather than app.run(): the dev server is single-request-at-a-
         # time by default, so one slow upstream tile fetch blocks every visitor.
         # threads=8 comfortably covers the 6-8 tile requests a single pan fires.
-        serve(app, listen="[::]:5001 0.0.0.0:5001", threads=8)
+        serve(app, listen=f"[::]:{port} 0.0.0.0:{port}", threads=8)
