@@ -332,27 +332,30 @@ if __name__ == "__main__":
     # slip debug=True in alongside it -- Werkzeug's debugger is remote code
     # execution.
     if os.environ.get("FLASK_DEV") == "1":
-        app.run(host="::", port=5000, debug=False, use_reloader=True, threaded=True)
+        app.run(host="::", port=5001, debug=False, use_reloader=True, threaded=True)
     else:
         from waitress import serve
 
-        # Two explicit listeners, not just "[::]:5000": unlike Werkzeug's
+        # Two explicit listeners, not just "[::]:5001": unlike Werkzeug's
         # host="::", waitress's IPv6 wildcard listener sets IPV6_V6ONLY, so it
         # refuses IPv4 connections instead of accepting them as v4-mapped --
-        # verified against this sandbox, where a plain "[::]:5000" listener
-        # left 127.0.0.1 connection-refused. The explicit 0.0.0.0:5000 is what
+        # verified against this sandbox, where a plain "[::]:5001" listener
+        # left ********* connection-refused. The explicit *******:5001 is what
         # sbx ports needs for IPv4 clients.
         #
-        # Port 5000, not 8080: this sandbox's existing `sbx ports` mapping
-        # (host 8080 -> sandbox 5000) predates the switch to 8080-everywhere
-        # and couldn't be unpublished/replaced, so the server listens on 5000
-        # to match it. PUBLIC_BASE_URL still defaults to http://localhost:8080
-        # since that's the host-facing port the browser and Strava callback
-        # actually see. If you're not stuck with that mapping, republish with
-        # `sbx ports --publish 8080:8080/tcp` and change this back to 8080 to
-        # avoid the internal/external port split.
+        # Port 5001, not 5000: on macOS, ControlCenter's AirPlay Receiver
+        # listens on 5000 by default, so binding there either fails outright or
+        # silently loses requests to it. 5001 keeps a plain local `python
+        # webapp.py` working without touching System Settings.
+        #
+        # PUBLIC_BASE_URL is independent of this and still defaults to
+        # http://localhost:8080 (the host-facing port an `sbx ports` mapping
+        # publishes). Running locally, set PUBLIC_BASE_URL=http://localhost:5001
+        # so the Strava OAuth redirect_uri matches where the browser actually
+        # reaches the app; inside a sandbox, publish 8080 -> 5001 instead
+        # (`sbx ports <name> --publish 8080:5001/tcp`) and leave the default.
         #
         # waitress rather than app.run(): the dev server is single-request-at-a-
         # time by default, so one slow upstream tile fetch blocks every visitor.
         # threads=8 comfortably covers the 6-8 tile requests a single pan fires.
-        serve(app, listen="[::]:5000 0.0.0.0:5000", threads=8)
+        serve(app, listen="[::]:5001 0.0.0.0:5001", threads=8)

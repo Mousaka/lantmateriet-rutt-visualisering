@@ -34,12 +34,12 @@ pip install -r requirements.txt
 LANTMATERIET_USERNAME=... LANTMATERIET_PASSWORD=... python webapp.py
 ```
 
-Then open http://localhost:5000/ in a browser. Fetched tiles are cached on disk under
+Then open http://localhost:5001/ in a browser. Fetched tiles are cached on disk under
 `.tile_cache/proxy/`.
 
-(Server listens on 5000 by default. On macOS, AirPlay Receiver squats on 5000 by default too, which
-either blocks the bind outright or causes confusing conflicts — if you hit that running locally
-outside a sandbox, change the port in `webapp.py`'s `__main__` block.)
+(Server listens on 5001 by default, *not* 5000: on macOS, AirPlay Receiver squats on 5000, which
+either blocks the bind outright or causes confusing conflicts. The port lives in `webapp.py`'s
+`__main__` block if you need to move it.)
 
 `python webapp.py` serves through `waitress` (a production-grade WSGI server), not Flask's own dev
 server — the dev server handles one request at a time by default, and a single map pan fires 6-8
@@ -60,13 +60,13 @@ upstream status), and `/tiles` is rate-limited per IP (240 requests/minute) rega
 
 ### Exposing the server from inside a Claude Code sandbox
 
-The server listens on both `[::]:5000` and `0.0.0.0:5000` (see the `waitress.serve(...)` call in
-`webapp.py`'s `__main__` block) so it accepts connections on both IPv6 and IPv4, which is required
-for `sbx ports --publish` to work correctly. To reach it from your host browser, publish the port
-from the host, mapping host port 8080 to the sandbox's 5000:
+The server binds an explicit IPv6 *and* IPv4 wildcard listener on port 5001 (see the
+`waitress.serve(...)` call in `webapp.py`'s `__main__` block), which is required for `sbx ports
+--publish` to work correctly. To reach it from your host browser, publish the port from the host,
+mapping host port 8080 to the sandbox's 5001:
 
 ```bash
-sbx ports <sandbox-name> --publish 8080:5000/tcp
+sbx ports <sandbox-name> --publish 8080:5001/tcp
 ```
 
 Then open http://localhost:8080/ on the host. Substitute `<sandbox-name>` with `$SANDBOX_VM_ID`
@@ -114,14 +114,16 @@ of the two is always a mistake, though, so the server refuses to start in that c
 on the first click.
 
 `PUBLIC_BASE_URL` (default `http://localhost:8080`, matching the host port published via `sbx
-ports`, not the port the server itself listens on) is the base URL the server puts in the OAuth
+ports`, not the 5001 the server itself listens on) is the base URL the server puts in the OAuth
 `redirect_uri` it sends to Strava — pinned to this config value rather than read from the request's
 `Host` header, so it can't be influenced by a client and stays correct behind a reverse proxy. Its
 host must match the Authorization Callback Domain above, or Strava rejects the flow before the
 consent screen even loads; a mismatch here is the single most common cause of OAuth setup failure.
-Override it whenever the browser reaches the app under a different host/port than the default — for
-example behind a reverse proxy, or in a sandbox published with `sbx ports --publish 9000:5000`, where
-the browser sees `http://localhost:9000` even though the server itself listens on port 5000, so
+Override it whenever the browser reaches the app under a different host/port than the default — which
+includes plain local runs, where the browser hits the listener directly and
+`PUBLIC_BASE_URL=http://localhost:5001` is required. Same story behind a reverse proxy, or in a
+sandbox published with `sbx ports --publish 9000:5001`, where the browser sees
+`http://localhost:9000` even though the server itself listens on 5001, so
 `PUBLIC_BASE_URL=http://localhost:9000` is required.
 
 ### Setting up Strava secrets in a Claude Code sandbox
@@ -175,8 +177,8 @@ page and assert on tile behavior without a Strava session. Then in another termi
 python3 -m pytest test_webapp_tiles.py -v --browser chromium
 ```
 
-The tests hit `http://localhost:5000` directly, so the server must already be running — they don't
-start it themselves.
+The tests hit `http://localhost:5001` directly (override with `TEST_BASE_URL`), so the server must
+already be running — they don't start it themselves.
 
 Two tests (marked `@pytest.mark.gated`) cover the tile gate itself and need the *opposite* server
 configuration — `STRAVA_CLIENT_ID`/`STRAVA_CLIENT_SECRET` set, and no session. They're skipped by
