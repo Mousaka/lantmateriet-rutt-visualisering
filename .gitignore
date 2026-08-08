@@ -22,6 +22,8 @@ __pycache__/
 
 # Local/deploy environment variables
 .env
+.envrc
+.localenv
 
 # Build
 dist/

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import requests
+from dotenv import load_dotenv
 from flask import Flask, Response, abort, g, jsonify, redirect, request, send_file, send_from_directory, session
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -16,6 +17,14 @@ from lantmateriet_tiles import get_tile_url
 from secure_files import open_private
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Local-only overrides (e.g. PUBLIC_BASE_URL for a dev.<domain> hostname
+# trick, see README) from a gitignored file that lives in the repo itself --
+# unlike a shell-exported env var, it survives a sandbox being torn down and
+# recreated. load_dotenv() doesn't override already-set env vars, and is a
+# no-op when the file is absent, as it always will be in production.
+load_dotenv(os.path.join(BASE_DIR, ".localenv"))
+
 TILE_CACHE_DIR = os.path.join(BASE_DIR, ".tile_cache", "proxy")
 SECRET_KEY_PATH = os.path.join(BASE_DIR, ".flask_secret_key")
 
@@ -152,7 +161,7 @@ def _tile_hit_upstream(_response):
 
 
 @app.route("/tiles/<int:z>/<int:x>/<int:y>.png")
-@limiter.limit("240/minute", deduct_when=_tile_hit_upstream)  # a fast pan is ~8 tiles; 240/min leaves ample headroom
+@limiter.limit("1000/minute", deduct_when=_tile_hit_upstream)  # a fast pan is ~8 tiles; 1000/min leaves ample headroom
 def tile(z, x, y):
     cache_path = os.path.join(TILE_CACHE_DIR, str(z), str(x), f"{y}.png")
     if os.path.exists(cache_path):
