@@ -269,3 +269,8 @@ curl -sS -i --max-time 15 -u "${LANTMATERIET_USERNAME}:${LANTMATERIET_PASSWORD}"
 
 A `200 OK` with WMTS capabilities XML confirms it worked. A `403` with `Blocked by network policy`
 means the `sbx policy allow network` step above hasn't been done (or hasn't propagated yet).
+
+## License
+
+[PolyForm Noncommercial License 1.0.0](LICENSE.md) — free to use, modify, and share for
+noncommercial purposes; commercial use requires a separate license from the author.
