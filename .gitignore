@@ -7,6 +7,7 @@ node_modules/
 # Python
 __pycache__/
 *.py[cod]
+.venv/
 
 # Cache
 .cache/
