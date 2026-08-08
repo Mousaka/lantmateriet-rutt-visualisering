@@ -135,6 +135,14 @@ def index():
     return send_from_directory(app.static_folder, "index.html")
 
 
+@app.route("/healthz")
+def healthz():
+    # Deliberately just liveness: no upstream (Lantmäteriet/Strava) calls,
+    # so a third-party outage can't make the platform think this is down
+    # and restart it.
+    return "ok"
+
+
 def _tile_hit_upstream(_response):
     # Counting cache hits and the pre-upstream z>15 rejection against the
     # limit would punish ordinary re-viewing of already-fetched tiles instead
