@@ -1,4 +1,4 @@
-# lantmatariet-gpx
+# lantmateriet-gpx
 
 Renders a GPX route on a Lantmäteriet topographic map and saves it as a PNG.
 
@@ -133,7 +133,7 @@ Same `sbx secret set-custom` pattern as the Lantmäteriet credentials above, sin
 `www.strava.com`:
 
 ```bash
-sbx secret set-custom claude-lantmatariet-gpx --host www.strava.com --env STRAVA_CLIENT_SECRET --value "$(op read 'op://...')"
+sbx secret set-custom claude-lantmateriet-gpx --host www.strava.com --env STRAVA_CLIENT_SECRET --value "$(op read 'op://...')"
 sbx policy allow network www.strava.com
 ```
 
@@ -219,8 +219,8 @@ The script reads credentials from environment variables (`LANTMATERIET_USERNAME`
 Run these on your host, injecting the values from 1Password:
 
 ```bash
-sbx secret set-custom claude-lantmatariet-gpx --host maps.lantmateriet.se --env LANTMATERIET_USERNAME --value "$(op read 'op://Employee/cjs3l4vfi5uvrfjmf5ap74jko4/username')"
-sbx secret set-custom claude-lantmatariet-gpx --host maps.lantmateriet.se --env LANTMATERIET_PASSWORD --value "$(op read 'op://Employee/cjs3l4vfi5uvrfjmf5ap74jko4/password')"
+sbx secret set-custom claude-lantmateriet-gpx --host maps.lantmateriet.se --env LANTMATERIET_USERNAME --value "$(op read 'op://Employee/cjs3l4vfi5uvrfjmf5ap74jko4/username')"
+sbx secret set-custom claude-lantmateriet-gpx --host maps.lantmateriet.se --env LANTMATERIET_PASSWORD --value "$(op read 'op://Employee/cjs3l4vfi5uvrfjmf5ap74jko4/password')"
 ```
 
 If unsure of your sandbox name, run `echo $SANDBOX_VM_ID` inside the sandbox.
