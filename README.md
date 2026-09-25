@@ -2,6 +2,9 @@
 
 Renders a GPX route on a Lantmäteriet topographic map and saves it as a PNG.
 
+See [`ubiquitous_language.md`](ubiquitous_language.md) for definitions of the domain terms
+(tile gate, athlete ID, WMTS, etc.) used throughout this README and the codebase.
+
 ## Setup
 
 ```bash
